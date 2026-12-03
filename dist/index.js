@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.8.0";
+const VERSION = "0.9.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -122,6 +122,9 @@ const detailsCache = new Map(); // appId -> { at, assets }
 const logoPending = new Map(); // appId -> Promise
 let heroToken = 0;
 let artTimer = null;
+let artGen = 0; // bumped whenever artwork is refreshed
+let artBust = 0; // cache-buster for Steam's local artwork URLs
+let wasAway = false;
 let kickTimer = null;
 let hintTriedAt = 0;
 
@@ -430,12 +433,19 @@ function artCandidates(appId, win, kind) {
   const origin = assetOrigin(win);
   const isLogo = kind === "logo";
   const urls = [];
+  /* Steam's local artwork keeps the same address when you replace the
+     image, so tag those addresses: the tag changes every couple of
+     minutes and whenever artwork is refreshed, forcing a fresh read. */
+  const tag = "psh=" + (artBust || Math.floor(Date.now() / ART_CACHE_MS));
   const add = function (u) {
-    if (u && urls.indexOf(u) < 0) urls.push(u);
+    if (!u) return;
+    if (u.indexOf(origin) === 0 || u.charAt(0) === "/") {
+      u += (u.indexOf("?") < 0 ? "?" : "&") + tag;
+    }
+    if (urls.indexOf(u) < 0) urls.push(u);
   };
-  const stamp = "?t=" + Math.floor(Date.now() / ART_CACHE_MS);
   ["png", "jpg"].forEach(function (ext) {
-    add(origin + "/customimages/" + appId + "_" + (isLogo ? "logo" : "hero") + "." + ext + stamp);
+    add(origin + "/customimages/" + appId + "_" + (isLogo ? "logo" : "hero") + "." + ext);
   });
   const rec = detailsCache.get(appId);
   if (rec && rec.assets) {
@@ -447,6 +457,24 @@ function artCandidates(appId, win, kind) {
   add("https://shared.steamstatic.com/store_item_assets/steam/apps/" + appId + "/" + file);
   add("https://cdn.cloudflare.steamstatic.com/steam/apps/" + appId + "/" + file);
   return urls;
+}
+
+/* Forget everything we know about artwork and look it all up again.
+   Runs when you come back to Home and from the settings button, so a
+   logo or banner you just changed shows up. */
+function refreshArtwork() {
+  artGen += 1;
+  artBust = Date.now();
+  logoCache.clear();
+  heroCache.clear();
+  detailsCache.clear();
+  logoPending.clear();
+  currentAppId = null;
+  if (boundDoc) {
+    const hero = boundDoc.querySelector("[data-psh='hero']");
+    if (hero) hero.dataset.key = "";
+  }
+  log("artwork refreshed");
 }
 
 function cached(map, appId) {
@@ -461,13 +489,16 @@ function findLogo(appId, win) {
   const hit = cached(logoCache, appId);
   if (hit) return Promise.resolve(hit.url);
   if (logoPending.has(appId)) return logoPending.get(appId);
+  const gen = artGen;
   const p = new Promise(function (resolve) {
     const urls = artCandidates(appId, win, "logo");
     let i = 0;
     const probe = new win.Image();
     const done = function (url) {
-      logoCache.set(appId, { at: Date.now(), url: url });
-      logoPending.delete(appId);
+      if (gen === artGen) {
+        logoCache.set(appId, { at: Date.now(), url: url });
+        logoPending.delete(appId);
+      }
       log(url ? "logo" : "no logo found for", appId, url);
       resolve(url);
     };
@@ -496,7 +527,7 @@ function prefetchLogos(row, win) {
     requestAssets(id);
     findLogo(id, win);
     started += 1;
-    return started >= 2;
+    return started >= 4;
   });
 }
 
@@ -755,258 +786,61 @@ html.psh-on.psh-art-on img[data-psh-native] {
   transition: none;
 }
 
-@keyframes psh-logo-in {
+/* Logo and achievements: new content animates in while the previous
+   game's content fades out underneath it. */
+@keyframes psh-in {
   from {
     opacity: 0;
+    scale: var(--psh-in-scale, 1);
+    translate: var(--psh-in-shift, 0) 0;
   }
   to {
     opacity: 1;
+    scale: 1;
+    translate: 0 0;
   }
 }
 
-.psh-head > * {
-  animation: psh-logo-in var(--psh-logo-dur, 0ms) ease-out both;
+@keyframes psh-out {
+  to {
+    opacity: 0;
+  }
 }
 
-.psh-shade {
+[data-psh="panel"][data-fx="zoom"] {
+  --psh-in-scale: 1.05;
+}
+
+[data-psh="panel"][data-fx="slide"] {
+  --psh-in-shift: 1.5vw;
+}
+
+.psh-head > *,
+.psh-ach > * {
+  animation: psh-in var(--psh-ui-dur, 0ms) ease-out var(--psh-ui-delay, 0ms) both;
+}
+
+.psh-leaving {
+  animation: psh-out var(--psh-ui-out, 0ms) ease-in both;
+  pointer-events: none;
+}
+
+/* The outgoing block steps out of the layout so the incoming one can
+   take the same spot. */
+.psh-inner.psh-leaving {
   position: absolute;
-  inset: 0;
-  background:
-    linear-gradient(90deg, rgba(0, 0, 0, calc(var(--psh-art-shade, 55) / 100)) 0%, rgba(0, 0, 0, 0) 62%),
-    rgba(0, 0, 0, calc(var(--psh-art-dim, 20) / 100));
-}
-
-[data-psh="panel"] {
-  --psh-accent: var(--cw-accent, #6cc4ff);
-  --psh-glass: var(--cw-glass-3, rgba(160, 185, 215, 0.22));
-  --psh-rim: var(--cw-rim, inset 0 1px 0 rgba(255, 255, 255, 0.35));
-  --psh-sheen: var(--cw-sheen, linear-gradient(135deg, rgba(255,255,255,.18), rgba(255,255,255,0) 60%));
-  --psh-blur: var(--cw-backdrop, blur(22px) saturate(170%));
-  box-sizing: border-box;
-  /* min-height is set by the plugin so the panel always ends at the
-     bottom of the screen, whatever the carousel size */
-  min-height: 46vh;
-  padding: 3vh 2.8vw 10vh;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  color: #f4f8fc;
-  font-family: inherit;
-  position: relative;
-}
-
-[data-psh="panel"][hidden] {
-  display: none;
-}
-
-.psh-inner {
-  display: flex;
-  flex-direction: column;
-  gap: 2.2vh;
-  zoom: var(--psh-panel-scale, 1);
-}
-
-.psh-head {
-  min-height: 6vh;
-  display: flex;
-  align-items: flex-end;
-  zoom: var(--psh-logo-scale, 1);
-  /* fine offset, independent of the preset's own centering */
-  translate: calc(var(--psh-logo-x, 0) * 1vw) calc(var(--psh-logo-y, 0) * 1vh);
-}
-
-.psh-head:not([data-pos="flow"]) {
-  position: absolute;
-  min-height: 0;
-}
-
-.psh-head[data-pos="left"] {
   left: 2.8vw;
-  top: 50%;
-  transform: translateY(-50%);
-}
-
-.psh-head[data-pos="top-left"] {
-  left: 2.8vw;
-  top: 4vh;
-}
-
-.psh-head[data-pos="center"] {
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-}
-
-.psh-head[data-pos="bottom-center"] {
-  left: 50%;
-  bottom: 10vh;
-  transform: translateX(-50%);
-}
-
-.psh-head[data-pos="right"] {
-  right: 2.8vw;
-  top: 50%;
-  transform: translateY(-50%);
-}
-
-.psh-head[data-pos="bottom-right"] {
   right: 2.8vw;
   bottom: 10vh;
-}
-
-.psh-head[data-pos="center"] .psh-logo,
-.psh-head[data-pos="bottom-center"] .psh-logo {
-  object-position: center bottom;
-}
-
-.psh-head[data-pos="right"] .psh-logo,
-.psh-head[data-pos="bottom-right"] .psh-logo {
-  object-position: right bottom;
-}
-
-.psh-head[data-pos="center"] .psh-title,
-.psh-head[data-pos="bottom-center"] .psh-title {
-  text-align: center;
-}
-
-.psh-head[data-pos="right"] .psh-title,
-.psh-head[data-pos="bottom-right"] .psh-title {
-  text-align: right;
-}
-
-.psh-logo {
-  max-width: 34vw;
-  max-height: 20vh;
-  object-fit: contain;
-  object-position: left bottom;
-  align-self: flex-start;
-  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.55));
-}
-
-.psh-title {
-  margin: 0;
-  font-size: 4.4vh;
-  line-height: 1.1;
-  font-weight: 700;
-  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.6);
-}
-
-.psh-ach {
-  display: flex;
-  align-items: stretch;
-  gap: 1vw;
-  flex-wrap: wrap;
-  zoom: var(--psh-ach-scale, 1);
-}
-
-.psh-ach[data-pos="bottom-right"] {
-  position: absolute;
-  right: 2.8vw;
-  bottom: 10vh;
-  max-width: 60vw;
-  justify-content: flex-end;
-}
-
-.psh-ach[data-pos="right"] {
-  position: absolute;
-  right: 2.8vw;
-  top: 50%;
-  transform: translateY(-50%);
-  max-width: 45vw;
-  justify-content: flex-end;
-}
-
-.psh-ach[data-pos="bottom-center"] {
-  position: absolute;
-  left: 50%;
-  bottom: 10vh;
-  transform: translateX(-50%);
-  max-width: 70vw;
-  justify-content: center;
-}
-
-.psh-ach[data-layout="column"] {
-  flex-direction: column;
-  flex-wrap: nowrap;
-  gap: 1vh;
-}
-
-.psh-ach[data-layout="column"] .psh-card {
-  max-width: 30vw;
-}
-
-.psh-ach[data-layout="icons"] {
-  gap: 0.6vw;
-  align-items: center;
-}
-
-.psh-ach[data-layout="icons"] .psh-card:not(.psh-progress) {
-  padding: 0.8vh;
-  border-radius: 16px;
-}
-
-.psh-ach[data-layout="icons"] .psh-card:not(.psh-progress) .psh-card-text {
-  display: none;
-}
-
-.psh-card {
-  display: flex;
-  align-items: center;
-  gap: 0.9vw;
-  padding: 1.2vh 1.2vw;
-  border-radius: 20px;
-  max-width: 24vw;
-  background: var(--psh-sheen), var(--psh-glass);
-  -webkit-backdrop-filter: var(--psh-blur);
-  backdrop-filter: var(--psh-blur);
-  box-shadow: var(--psh-rim), 0 8px 24px rgba(0, 0, 0, 0.28);
 }
 
 .psh-card img {
-  width: 5.2vh;
-  height: 5.2vh;
-  border-radius: 12px;
-  flex: none;
+  opacity: 0;
+  transition: opacity 220ms ease-out;
 }
 
-.psh-card-text {
-  min-width: 0;
-}
-
-.psh-card-name {
-  font-size: 1.9vh;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.psh-card-sub {
-  font-size: 1.6vh;
-  opacity: 0.7;
-}
-
-.psh-progress {
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 0.8vh;
-  min-width: 12vw;
-}
-
-.psh-bar {
-  width: 100%;
-  height: 0.8vh;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.16);
-  overflow: hidden;
-}
-
-.psh-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--psh-accent);
+.psh-card img[data-ready] {
+  opacity: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1016,8 +850,17 @@ html.psh-on.psh-art-on img[data-psh-native] {
     translate: 0 0 !important;
   }
 
-  .psh-head > * {
-    animation: none;
+  .psh-head > *,
+  .psh-ach > *,
+  .psh-leaving {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    scale: 1 !important;
+    translate: 0 0 !important;
+  }
+
+  .psh-card img {
+    transition: none;
   }
 }
 `;
@@ -1054,11 +897,40 @@ function ensurePanel(doc, anchor) {
   return panel;
 }
 
+/* Length of the logo / achievement animation, in ms (0 = off). */
+function uiDur() {
+  if (!settings.logoFade || settings.artFx === "none") return 0;
+  return Math.min(settings.artDur, 900);
+}
+
+/* Fade out what the panel is showing, then remove it. */
+function retire(win, panel) {
+  [].forEach.call(panel.querySelectorAll(".psh-leaving"), function (n) {
+    n.remove();
+  });
+  const old = [].slice.call(panel.children);
+  const dur = uiDur();
+  if (!dur) {
+    old.forEach(function (n) {
+      n.remove();
+    });
+    return;
+  }
+  old.forEach(function (n) {
+    n.classList.add("psh-leaving");
+  });
+  win.setTimeout(function () {
+    old.forEach(function (n) {
+      n.remove();
+    });
+  }, dur + 80);
+}
+
 function renderPanel(doc, win, panel, appId) {
   const token = ++renderToken;
   const ov = overview(appId);
   const name = (ov && ov.display_name) || "";
-  panel.textContent = "";
+  retire(win, panel);
   const inner = el(doc, "div", "psh-inner");
   panel.appendChild(inner);
 
@@ -1123,6 +995,9 @@ function renderPanel(doc, win, panel, appId) {
           const icon = el(doc, "img");
           icon.alt = "";
           icon.src = src;
+          icon.onload = function () {
+            icon.setAttribute("data-ready", "");
+          };
           icon.onerror = function () {
             icon.remove();
           };
@@ -1414,7 +1289,11 @@ function applyVars(doc) {
   set("--psh-art-shade", settings.artShade);
   set("--psh-art-mask", buildMask());
   set("--psh-art-dur", settings.artDur + "ms");
-  set("--psh-logo-dur", (settings.logoFade ? Math.min(settings.artDur, 600) : 0) + "ms");
+  const ui = uiDur();
+  const dip = settings.artFx === "dip";
+  set("--psh-ui-dur", (dip ? ui / 2 : ui) + "ms");
+  set("--psh-ui-out", (dip ? ui / 2 : ui) + "ms");
+  set("--psh-ui-delay", (dip ? ui / 2 : 0) + "ms");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1477,6 +1356,7 @@ function tick() {
 
     const home = onHome(win);
     if (!settings.enabled || home === false) {
+      if (home === false) wasAway = true;
       teardown(doc);
       return;
     }
@@ -1491,8 +1371,16 @@ function tick() {
     doc.documentElement.classList.add("psh-on");
     applyVars(doc);
 
+    if (wasAway) {
+      /* Back on Home after visiting another page: artwork may have been
+         changed there, so look it up again. */
+      wasAway = false;
+      refreshArtwork();
+    }
+
     const anchor = findAnchor(row, win);
     const panel = ensurePanel(doc, anchor);
+    if (panel.dataset.fx !== settings.artFx) panel.dataset.fx = settings.artFx;
     const stage = anchor.parentElement;
     let hero = null;
     if (settings.showArt && stage) {
@@ -1810,7 +1698,23 @@ function Settings() {
       dropdown("logoPos", "Position", LOGO_POSITIONS, true),
       slider("logoX", "Horizontal offset", -50, 50, 1, "%", "Nudges the logo left or right from its position."),
       slider("logoY", "Vertical offset", -50, 50, 1, "%", "Nudges the logo up or down from its position."),
-      slider("logoScale", "Size", 50, 250, 5, "%")
+      slider("logoScale", "Size", 50, 250, 5, "%"),
+      DFL.ButtonItem
+        ? row(
+            h(
+              DFL.ButtonItem,
+              {
+                layout: "below",
+                description: "Use after changing a game's logo or banner. Also happens each time you return to Home.",
+                onClick: function () {
+                  refreshArtwork();
+                  tick();
+                },
+              },
+              "Reload artwork"
+            )
+          )
+        : null
     ),
     h(
       DFL.PanelSection,
@@ -1841,7 +1745,7 @@ function Settings() {
       dropdown("artFx", "Transition", ART_FX, false),
       slider("artDur", "Transition length", 0, 2000, 50, " ms"),
       slider("artDelay", "Delay before switching", 0, 600, 50, " ms", "Higher values skip the banners of games you scroll straight past."),
-      toggle("logoFade", "Fade the logo in", undefined, false),
+      toggle("logoFade", "Animate logo and achievements too", "Uses the same transition as the banner.", false),
       slider("artSize", "Size", 100, 300, 5, "%", "100% shows the banner's full width. Larger sizes crop the sides."),
       slider("artX", "Horizontal position", 0, 100, 1, "%"),
       slider("artY", "Vertical position", 0, 100, 1, "%"),

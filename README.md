@@ -48,8 +48,8 @@ Friends / Recommended tabs stay below the fold at any carousel size.
 - Non-Steam shortcuts show their name only: no logo art, banner or
   achievements unless Steam has artwork for them.
 - Banner art and logos come from Steam's own artwork, including custom images
-  set through Steam or SteamGridDB. Changed artwork can take up to two minutes
-  to refresh. Games with no hero image show the theme backdrop.
+  set through Steam or SteamGridDB. Changed artwork is picked up when you
+  return to Home, or straight away with **Reload artwork** in the Logo settings. Games with no hero image show the theme backdrop.
 
 ## If nothing changes on Home
 
