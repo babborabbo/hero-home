@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.10.0";
+const VERSION = "0.10.1";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -905,6 +905,247 @@ html.psh-on.psh-art-on img[data-psh-native] {
 
 .psh-card img[data-ready] {
   opacity: 1;
+}
+
+.psh-shade {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(0, 0, 0, calc(var(--psh-art-shade, 55) / 100)) 0%, rgba(0, 0, 0, 0) 62%),
+    rgba(0, 0, 0, calc(var(--psh-art-dim, 20) / 100));
+}
+
+[data-psh="panel"] {
+  --psh-accent: var(--cw-accent, #6cc4ff);
+  --psh-glass: var(--cw-glass-3, rgba(160, 185, 215, 0.22));
+  --psh-rim: var(--cw-rim, inset 0 1px 0 rgba(255, 255, 255, 0.35));
+  --psh-sheen: var(--cw-sheen, linear-gradient(135deg, rgba(255,255,255,.18), rgba(255,255,255,0) 60%));
+  --psh-blur: var(--cw-backdrop, blur(22px) saturate(170%));
+  box-sizing: border-box;
+  /* min-height is set by the plugin so the panel always ends at the
+     bottom of the screen, whatever the carousel size */
+  min-height: 46vh;
+  padding: 3vh 2.8vw 10vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  color: #f4f8fc;
+  font-family: inherit;
+  position: relative;
+}
+
+[data-psh="panel"][hidden] {
+  display: none;
+}
+
+.psh-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 2.2vh;
+  zoom: var(--psh-panel-scale, 1);
+}
+
+.psh-head {
+  min-height: 6vh;
+  display: flex;
+  align-items: flex-end;
+  zoom: var(--psh-logo-scale, 1);
+  /* fine offset, independent of the preset's own centering */
+  translate: calc(var(--psh-logo-x, 0) * 1vw) calc(var(--psh-logo-y, 0) * 1vh);
+}
+
+.psh-head:not([data-pos="flow"]) {
+  position: absolute;
+  min-height: 0;
+}
+
+.psh-head[data-pos="left"] {
+  left: 2.8vw;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.psh-head[data-pos="top-left"] {
+  left: 2.8vw;
+  top: 4vh;
+}
+
+.psh-head[data-pos="center"] {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.psh-head[data-pos="bottom-center"] {
+  left: 50%;
+  bottom: 10vh;
+  transform: translateX(-50%);
+}
+
+.psh-head[data-pos="right"] {
+  right: 2.8vw;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.psh-head[data-pos="bottom-right"] {
+  right: 2.8vw;
+  bottom: 10vh;
+}
+
+.psh-head[data-pos="center"] .psh-logo,
+.psh-head[data-pos="bottom-center"] .psh-logo {
+  object-position: center bottom;
+}
+
+.psh-head[data-pos="right"] .psh-logo,
+.psh-head[data-pos="bottom-right"] .psh-logo {
+  object-position: right bottom;
+}
+
+.psh-head[data-pos="center"] .psh-title,
+.psh-head[data-pos="bottom-center"] .psh-title {
+  text-align: center;
+}
+
+.psh-head[data-pos="right"] .psh-title,
+.psh-head[data-pos="bottom-right"] .psh-title {
+  text-align: right;
+}
+
+.psh-logo {
+  max-width: 34vw;
+  max-height: 20vh;
+  object-fit: contain;
+  object-position: left bottom;
+  align-self: flex-start;
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.55));
+}
+
+.psh-title {
+  margin: 0;
+  font-size: 4.4vh;
+  line-height: 1.1;
+  font-weight: 700;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.6);
+}
+
+.psh-ach {
+  display: flex;
+  align-items: stretch;
+  gap: 1vw;
+  flex-wrap: wrap;
+  zoom: var(--psh-ach-scale, 1);
+}
+
+.psh-ach[data-pos="bottom-right"] {
+  position: absolute;
+  right: 2.8vw;
+  bottom: 10vh;
+  max-width: 60vw;
+  justify-content: flex-end;
+}
+
+.psh-ach[data-pos="right"] {
+  position: absolute;
+  right: 2.8vw;
+  top: 50%;
+  transform: translateY(-50%);
+  max-width: 45vw;
+  justify-content: flex-end;
+}
+
+.psh-ach[data-pos="bottom-center"] {
+  position: absolute;
+  left: 50%;
+  bottom: 10vh;
+  transform: translateX(-50%);
+  max-width: 70vw;
+  justify-content: center;
+}
+
+.psh-ach[data-layout="column"] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 1vh;
+}
+
+.psh-ach[data-layout="column"] .psh-card {
+  max-width: 30vw;
+}
+
+.psh-ach[data-layout="icons"] {
+  gap: 0.6vw;
+  align-items: center;
+}
+
+.psh-ach[data-layout="icons"] .psh-card:not(.psh-progress) {
+  padding: 0.8vh;
+  border-radius: 16px;
+}
+
+.psh-ach[data-layout="icons"] .psh-card:not(.psh-progress) .psh-card-text {
+  display: none;
+}
+
+.psh-card {
+  display: flex;
+  align-items: center;
+  gap: 0.9vw;
+  padding: 1.2vh 1.2vw;
+  border-radius: 20px;
+  max-width: 24vw;
+  background: var(--psh-sheen), var(--psh-glass);
+  -webkit-backdrop-filter: var(--psh-blur);
+  backdrop-filter: var(--psh-blur);
+  box-shadow: var(--psh-rim), 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.psh-card img {
+  width: 5.2vh;
+  height: 5.2vh;
+  border-radius: 12px;
+  flex: none;
+}
+
+.psh-card-text {
+  min-width: 0;
+}
+
+.psh-card-name {
+  font-size: 1.9vh;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.psh-card-sub {
+  font-size: 1.6vh;
+  opacity: 0.7;
+}
+
+.psh-progress {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.8vh;
+  min-width: 12vw;
+}
+
+.psh-bar {
+  width: 100%;
+  height: 0.8vh;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.psh-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--psh-accent);
 }
 
 @media (prefers-reduced-motion: reduce) {
