@@ -25,7 +25,8 @@ confirm Decky's install prompt. No URL needed after the first install.
 ## Options
 
 **Home layout**: master switch, carousel size, logo and info size,
-X for Quick Play, Quick Play hint in Steam's footer.
+quick launch button (X launches / A launches with X for details / off), stay
+on Home when launching, button hint in Steam's footer.
 
 **Logo**: on/off, position preset, horizontal and vertical offset, size.
 
@@ -44,7 +45,6 @@ Friends / Recommended tabs stay below the fold at any carousel size.
 
 ## Known limits
 
-- Launching is by X (Quick Play) or A to open the game's page as usual.
 - Non-Steam shortcuts show their name only: no logo art, banner or
   achievements unless Steam has artwork for them.
 - Banner art and logos come from Steam's own artwork, including custom images

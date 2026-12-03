@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.9.0";
+const VERSION = "0.10.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -33,8 +33,9 @@ const DEFAULTS = {
   logoY: 0, // fine offset, percent of screen height
   logoScale: 100, // percent
   showAchievements: true,
-  xToPlay: true,
-  showHint: true, // "Quick Play" in Steam's footer
+  launchBtn: "x", // x = X launches | a = A launches, X opens details | off
+  stayHome: true, // return to Home if launching opens the game's page
+  showHint: true, // button hint in Steam's footer
   achPosition: "below", // below | bottom-right | right | bottom-center
   achLayout: "row", // row | column | icons
   achCount: 3, // recent unlocks shown
@@ -76,6 +77,11 @@ const LOGO_POSITIONS = [
   ["bottom-center", "Bottom center"],
   ["right", "Right, centered"],
   ["bottom-right", "Bottom right"],
+];
+const LAUNCH_MODES = [
+  ["x", "X launches, A opens details"],
+  ["a", "A launches, X opens details"],
+  ["off", "Off (Steam default)"],
 ];
 const ACH_POSITIONS = [
   ["below", "Under the logo"],
@@ -125,6 +131,8 @@ let artTimer = null;
 let artGen = 0; // bumped whenever artwork is refreshed
 let artBust = 0; // cache-buster for Steam's local artwork URLs
 let wasAway = false;
+let lastLaunchAt = 0;
+let holdTimer = null;
 let kickTimer = null;
 let hintTriedAt = 0;
 
@@ -141,6 +149,9 @@ function loadSettings() {
     if (saved.settingsVersion == null && typeof saved.artSize === "number") {
       saved.artSize = Math.min(300, Math.round((saved.artSize * 1.75) / 5) * 5);
     }
+    /* Before 0.10 there was only an "X for Quick Play" switch. */
+    if (saved.launchBtn == null) saved.launchBtn = saved.xToPlay === false ? "off" : "x";
+    delete saved.xToPlay;
     saved.settingsVersion = DEFAULTS.settingsVersion;
     return Object.assign({}, DEFAULTS, saved);
   } catch (e) {
@@ -194,7 +205,7 @@ function getWindow() {
 }
 
 /* true = on Home, false = elsewhere, null = could not tell */
-function onHome(win) {
+function currentPath(win) {
   let path = null;
   try {
     const inst = mainInstance();
@@ -209,6 +220,11 @@ function onHome(win) {
       /* ignore */
     }
   }
+  return path || null;
+}
+
+function onHome(win) {
+  const path = currentPath(win);
   if (!path) return null;
   if (/\/library\/home/.test(path)) return true;
   if (/\/(library|steamweb|settings|store|media|downloads|friends|zoo)/.test(path)) {
@@ -659,10 +675,58 @@ function launch(appId) {
   const ov = overview(appId);
   const gameId = (ov && ov.gameid) || String(appId);
   log("launch", gameId);
+  lastLaunchAt = Date.now();
   try {
     window.SteamClient.Apps.RunGame(String(gameId), "", -1, 100);
   } catch (e) {
     console.error("[HeroHome] could not launch", e);
+    return;
+  }
+  if (settings.stayHome) holdHome(appId);
+}
+
+/* Steam likes to open the game's page while it launches. Watch for
+   that for a few seconds and step straight back to Home, so the game
+   starts from Home and you land on Home when you quit. */
+function holdHome(appId) {
+  const win = getWindow();
+  if (!win) return;
+  if (holdTimer) win.clearInterval(holdTimer);
+  const until = Date.now() + 8000;
+  const page = new RegExp("/library/app/" + appId + "(/|$)");
+  holdTimer = win.setInterval(function () {
+    const path = currentPath(win) || "";
+    if (page.test(path)) {
+      win.clearInterval(holdTimer);
+      holdTimer = null;
+      log("game page opened on launch: returning to Home");
+      try {
+        DFL.Navigation.NavigateBack();
+      } catch (e) {
+        try {
+          DFL.Navigation.Navigate("/library/home");
+        } catch (e2) {
+          /* nothing more we can do */
+        }
+      }
+    } else if (Date.now() > until) {
+      win.clearInterval(holdTimer);
+      holdTimer = null;
+    }
+  }, 60);
+}
+
+function openDetails(appId) {
+  const path = "/library/app/" + appId;
+  log("details", path);
+  try {
+    DFL.Navigation.Navigate(path);
+  } catch (e) {
+    try {
+      DFL.Router.Navigate(path);
+    } catch (e2) {
+      console.error("[HeroHome] could not open the game page", e2);
+    }
   }
 }
 
@@ -1119,12 +1183,13 @@ function removeHint(doc) {
 }
 
 function ensureFooterHint(doc, win, active) {
-  const existing = doc.querySelector("[data-psh='hint']");
-  if (!active) {
-    if (existing) existing.remove();
-    return;
+  let existing = doc.querySelector("[data-psh='hint']");
+  const text = settings.launchBtn === "a" ? "Details" : "Quick Play";
+  if (existing && (!active || existing.dataset.text !== text)) {
+    existing.remove();
+    existing = null;
   }
-  if (existing) return;
+  if (!active || existing) return;
   if (Date.now() - hintTriedAt < 1200) return;
   hintTriedAt = Date.now();
 
@@ -1136,6 +1201,7 @@ function ensureFooterHint(doc, win, active) {
   const labelText = ownText(found.label);
   const clone = found.item.cloneNode(true);
   clone.setAttribute("data-psh", "hint");
+  clone.dataset.text = text;
   clone.removeAttribute("id");
   [].forEach.call(clone.querySelectorAll("[id]"), function (n) {
     n.removeAttribute("id");
@@ -1147,7 +1213,7 @@ function ensureFooterHint(doc, win, active) {
     if (relabelled || ownText(n) !== labelText) return;
     for (let c = n.firstChild; c; c = c.nextSibling) {
       if (c.nodeType === 3 && c.nodeValue.trim()) {
-        c.nodeValue = "Quick Play";
+        c.nodeValue = text;
         relabelled = true;
         break;
       }
@@ -1300,18 +1366,47 @@ function applyVars(doc) {
 /* Controller: X launches the focused game                             */
 /* ------------------------------------------------------------------ */
 
-function onGamepadButton(ev) {
-  if (!settings.enabled || !settings.xToPlay || !currentAppId) return;
-  const secondary =
-    DFL.GamepadButton && typeof DFL.GamepadButton.SECONDARY === "number"
-      ? DFL.GamepadButton.SECONDARY
-      : 3;
-  if (!ev.detail || ev.detail.button !== secondary) return;
+function buttonCode(name, fallback) {
+  return DFL.GamepadButton && typeof DFL.GamepadButton[name] === "number"
+    ? DFL.GamepadButton[name]
+    : fallback;
+}
+
+/* The app under the controller's focus, if focus is in the carousel. */
+function pressedApp(ev) {
   const row = ev.target && ev.target.closest && ev.target.closest("[data-psh='row']");
-  if (!row) return;
+  if (!row) return null;
+  return focusedAppId(row) || currentAppId;
+}
+
+function swallow(ev) {
   ev.stopPropagation();
   ev.preventDefault();
-  launch(currentAppId);
+}
+
+function onGamepadButton(ev) {
+  if (!settings.enabled || settings.launchBtn === "off" || !ev.detail) return;
+  const button = ev.detail.button;
+  const isA = button === buttonCode("OK", 1);
+  const isX = button === buttonCode("SECONDARY", 3);
+  if (!isA && !isX) return;
+  const aLaunches = settings.launchBtn === "a";
+  if (isA && !aLaunches) return; // A keeps Steam's own behavior
+  const appId = pressedApp(ev);
+  if (!appId) return;
+  swallow(ev);
+  if (isX && aLaunches) openDetails(appId);
+  else launch(appId);
+}
+
+/* Steam's own "A pressed" event. In A-launches mode it must not reach
+   Steam, or the game's page would open as well. */
+function onOk(ev) {
+  if (!settings.enabled || settings.launchBtn !== "a") return;
+  const appId = pressedApp(ev);
+  if (!appId) return;
+  swallow(ev);
+  if (Date.now() - lastLaunchAt > 800) launch(appId);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1347,9 +1442,11 @@ function tick() {
     if (boundDoc !== doc) {
       if (boundDoc) {
         boundDoc.removeEventListener("vgp_onbuttondown", onGamepadButton, true);
+        boundDoc.removeEventListener("vgp_onok", onOk, true);
         boundDoc.removeEventListener("focusin", kick, true);
       }
       doc.addEventListener("vgp_onbuttondown", onGamepadButton, true);
+      doc.addEventListener("vgp_onok", onOk, true);
       doc.addEventListener("focusin", kick, true);
       boundDoc = doc;
     }
@@ -1393,7 +1490,7 @@ function tick() {
 
     const focused = focusedAppId(row);
     const appId = focused || currentAppId || appIdFromImg(gameImgs(row)[0]);
-    ensureFooterHint(doc, win, !!focused && settings.xToPlay && settings.showHint);
+    ensureFooterHint(doc, win, !!focused && settings.launchBtn !== "off" && settings.showHint);
     if (!appId) {
       panel.hidden = true;
       if (hero) hero.hidden = true;
@@ -1440,6 +1537,7 @@ function stop() {
   heroToken += 1; // cancels any banner change still waiting
   if (boundDoc) {
     boundDoc.removeEventListener("vgp_onbuttondown", onGamepadButton, true);
+    boundDoc.removeEventListener("vgp_onok", onOk, true);
     boundDoc.removeEventListener("focusin", kick, true);
     boundDoc.documentElement.classList.remove("psh-on", "psh-art-on");
     [].forEach.call(boundDoc.querySelectorAll("[data-psh-native]"), function (n) {
@@ -1688,8 +1786,9 @@ function Settings() {
       toggle("enabled", "Use console-style Home", undefined, true),
       slider("scale", "Carousel size", 35, 100, 5, "%"),
       slider("panelScale", "Logo and info size", 60, 180, 5, "%"),
-      toggle("xToPlay", "X for Quick Play", "Launches the focused game straight from Home.", false),
-      toggle("showHint", "Show Quick Play in the footer", "Adds it beside Steam's own control hints.", false)
+      dropdown("launchBtn", "Quick launch", LAUNCH_MODES, false),
+      toggle("stayHome", "Stay on Home when launching", "Steps back to Home if Steam opens the game's page during launch.", false),
+      toggle("showHint", "Show the X hint in the footer", "Adds it beside Steam's own control hints.", false)
     ),
     h(
       DFL.PanelSection,
