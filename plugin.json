@@ -1,0 +1,11 @@
+{
+  "name": "Hero Home",
+  "author": "You",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["home", "layout"],
+    "description": "Console-style Home: compact carousel with the focused game's logo, a Play button and recent achievements.",
+    "image": ""
+  }
+}
