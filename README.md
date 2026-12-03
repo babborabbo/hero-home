@@ -25,7 +25,7 @@ confirm Decky's install prompt. No URL needed after the first install.
 ## Options
 
 **Home layout**: master switch, carousel size, logo and info size, game logo,
-X for Quick Play.
+X for Quick Play, Quick Play hint in Steam's footer.
 
 **Achievements**: on/off, position (under the logo, bottom right, right side,
 bottom center), layout (row of cards, stacked list, icons only), how many
@@ -42,8 +42,9 @@ Friends / Recommended tabs stay below the fold at any carousel size.
 - Launching is by X (Quick Play) or A to open the game's page as usual.
 - Non-Steam shortcuts show their name only: no logo art, banner or
   achievements unless Steam has artwork for them.
-- Banner art uses each game's library hero image; games without one show the
-  theme backdrop.
+- Banner art and logos come from Steam's own artwork, including custom images
+  set through Steam or SteamGridDB. Changed artwork can take up to two minutes
+  to refresh. Games with no hero image show the theme backdrop.
 
 ## If nothing changes on Home
 

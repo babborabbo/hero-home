@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -30,6 +30,7 @@ const DEFAULTS = {
   showLogo: true,
   showAchievements: true,
   xToPlay: true,
+  showHint: true, // "Quick Play" in Steam's footer
   achPosition: "below", // below | bottom-right | right | bottom-center
   achLayout: "row", // row | column | icons
   achCount: 3, // recent unlocks shown
@@ -83,9 +84,12 @@ let boundDoc = null;
 let currentAppId = null;
 let renderToken = 0;
 const achCache = new Map();
-const logoCache = new Map();
-const heroCache = new Map();
+const ART_CACHE_MS = 2 * 60 * 1000;
+const logoCache = new Map(); // appId -> { at, url }
+const heroCache = new Map(); // appId -> { at, url }
+const detailsCache = new Map(); // appId -> { at, assets }
 let heroToken = 0;
+let hintTriedAt = 0;
 
 /* ------------------------------------------------------------------ */
 /* Settings                                                            */
@@ -174,9 +178,33 @@ function appIdFromImg(img) {
   return m ? Number(m[1]) : null;
 }
 
-function gameImgs(root) {
+/* Wide background art (Steam's own Home backdrop), as opposed to the
+   carousel's capsule images. */
+function isBackdropImg(img) {
+  if (img.hasAttribute("data-psh-native")) return true;
+  if (/hero/i.test(img.currentSrc || img.src || "")) return true;
+  const win = img.ownerDocument.defaultView;
+  return !!win && img.getBoundingClientRect().width >= win.innerWidth * 0.5;
+}
+
+function appImgs(root) {
   return [].filter.call(root.querySelectorAll("img"), function (img) {
     return appIdFromImg(img) !== null && !img.closest("[data-psh='panel']");
+  });
+}
+
+/* Carousel capsules only. */
+function gameImgs(root) {
+  return appImgs(root).filter(function (img) {
+    return !isBackdropImg(img);
+  });
+}
+
+/* Steam's own backdrop images for Home. Their src is whatever Steam is
+   currently using, custom artwork included. */
+function nativeBackdrops(doc, row) {
+  return appImgs(doc.body).filter(function (img) {
+    return !row.contains(img) && isBackdropImg(img);
   });
 }
 
@@ -202,18 +230,33 @@ function findRow(doc) {
 }
 
 /* Climb from the carousel to the block that wraps only the carousel,
-   so the panel can sit directly beneath it. */
+   so the panel can sit directly beneath it. The result is tagged and
+   reused: recomputing it every tick made the panel jump around once
+   the panel itself changed the page's height. */
 function findAnchor(row, win) {
+  const doc = row.ownerDocument;
+  const tagged = doc.querySelector("[data-psh-anchor]");
+  if (tagged && tagged.isConnected && tagged.contains(row)) return tagged;
+  if (tagged) tagged.removeAttribute("data-psh-anchor");
+
+  /* A stale anchor means Home was rebuilt: drop our old nodes first so
+     they do not skew the measurements below. */
+  [].forEach.call(doc.querySelectorAll("[data-psh='panel'], [data-psh='hero']"), function (n) {
+    n.remove();
+  });
+
   const count = gameImgs(row).length;
   let el = row;
   while (
     el.parentElement &&
-    el.parentElement !== row.ownerDocument.body &&
+    el.parentElement !== doc.body &&
     gameImgs(el.parentElement).length === count &&
     el.parentElement.clientHeight < win.innerHeight * 0.9
   ) {
     el = el.parentElement;
   }
+  el.setAttribute("data-psh-anchor", "");
+  log("anchor chosen", el);
   return el;
 }
 
@@ -251,97 +294,144 @@ function isSteamGame(appId) {
   return appId > 0 && appId < 2000000000;
 }
 
-function logoCandidates(appId, win) {
-  const urls = [];
+function assetOrigin(win) {
+  try {
+    if (/^https?:/.test(win.location.origin)) return win.location.origin;
+  } catch (e) {
+    /* fall through */
+  }
+  return "https://steamloopback.host";
+}
+
+/* Steam's library asset record for an app (logo, hero, ...). Asked for
+   once per app and refreshed every couple of minutes. */
+function requestAssets(appId) {
+  const hit = detailsCache.get(appId);
+  if (hit && Date.now() - hit.at < ART_CACHE_MS) return;
+  detailsCache.set(appId, { at: Date.now(), assets: (hit && hit.assets) || null });
+  const keep = function (d) {
+    if (d && d.libraryAssets) {
+      detailsCache.set(appId, { at: Date.now(), assets: d.libraryAssets });
+      if (currentAppId === appId && !logoCache.has(appId)) currentAppId = null; // redraw with the logo
+    }
+  };
+  try {
+    const store = window.appDetailsStore;
+    if (store && typeof store.GetAppDetails === "function") keep(store.GetAppDetails(appId));
+  } catch (e) {
+    /* ignore */
+  }
+  try {
+    const reg = window.SteamClient.Apps.RegisterForAppDetails(appId, function (d) {
+      keep(d);
+      try {
+        reg && reg.unregister && reg.unregister();
+      } catch (e) {
+        /* ignore */
+      }
+    });
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+function assetUrl(appId, value, win) {
+  if (!value || typeof value !== "string") return null;
+  if (/^(https?:|data:|\/)/.test(value)) return value;
+  return assetOrigin(win) + "/assets/" + appId + "/" + value;
+}
+
+/* Every appStore method that hands out URLs for this kind of art. */
+function storeUrls(appId, kind) {
+  const out = [];
   const ov = overview(appId);
   const store = window.appStore;
-  if (ov && store) {
-    ["GetCustomLogoImageURLs", "GetLogoImageURLs", "GetCachedLogoImageURLs"].forEach(
-      function (name) {
-        try {
-          if (typeof store[name] === "function") {
-            const out = store[name](ov);
-            [].concat(out || []).forEach(function (u) {
-              if (typeof u === "string" && u) urls.push(u);
-            });
-          }
-        } catch (e) {
-          /* method exists but rejected our call: skip */
-        }
+  if (!ov || !store) return out;
+  const names = [];
+  let proto = store;
+  while (proto && proto !== Object.prototype) {
+    Object.getOwnPropertyNames(proto).forEach(function (n) {
+      if (names.indexOf(n) < 0) names.push(n);
+    });
+    proto = Object.getPrototypeOf(proto);
+  }
+  names
+    .filter(function (n) {
+      return /^Get/.test(n) && kind.test(n) && /URL/i.test(n);
+    })
+    .sort(function (a, b) {
+      return (/Custom/.test(b) ? 1 : 0) - (/Custom/.test(a) ? 1 : 0);
+    })
+    .forEach(function (n) {
+      try {
+        if (typeof store[n] !== "function") return;
+        [].concat(store[n](ov) || []).forEach(function (u) {
+          if (typeof u === "string" && u && out.indexOf(u) < 0) out.push(u);
+        });
+      } catch (e) {
+        /* not callable this way: skip */
       }
-    );
+    });
+  return out;
+}
+
+/* Where Steam keeps artwork, most specific first:
+   your custom image, Steam's library record, then the stock files. */
+function artCandidates(appId, win, kind) {
+  const origin = assetOrigin(win);
+  const isLogo = kind === "logo";
+  const urls = [];
+  const add = function (u) {
+    if (u && urls.indexOf(u) < 0) urls.push(u);
+  };
+  const stamp = "?t=" + Math.floor(Date.now() / ART_CACHE_MS);
+  ["png", "jpg"].forEach(function (ext) {
+    add(origin + "/customimages/" + appId + "_" + (isLogo ? "logo" : "hero") + "." + ext + stamp);
+  });
+  const rec = detailsCache.get(appId);
+  if (rec && rec.assets) {
+    add(assetUrl(appId, isLogo ? rec.assets.strLogoImage : rec.assets.strHeroImage, win));
   }
-  let origin = "https://steamloopback.host";
-  try {
-    if (/^https?:/.test(win.location.origin)) origin = win.location.origin;
-  } catch (e) {
-    /* keep default */
-  }
-  urls.push(origin + "/assets/" + appId + "/logo.png");
-  urls.push(
-    "https://shared.steamstatic.com/store_item_assets/steam/apps/" + appId + "/logo.png"
-  );
-  urls.push("https://cdn.cloudflare.steamstatic.com/steam/apps/" + appId + "/logo.png");
+  storeUrls(appId, isLogo ? /Logo/i : /Hero/i).forEach(add);
+  const file = isLogo ? "logo.png" : "library_hero.jpg";
+  add(origin + "/assets/" + appId + "/" + file);
+  add("https://shared.steamstatic.com/store_item_assets/steam/apps/" + appId + "/" + file);
+  add("https://cdn.cloudflare.steamstatic.com/steam/apps/" + appId + "/" + file);
   return urls;
 }
 
-function heroCandidates(appId, win) {
-  const urls = [];
-  const ov = overview(appId);
-  const store = window.appStore;
-  if (ov && store) {
-    ["GetCustomHeroImageURLs", "GetHeroImageURLs", "GetLibraryHeroImageURLs"].forEach(
-      function (name) {
-        try {
-          if (typeof store[name] === "function") {
-            [].concat(store[name](ov) || []).forEach(function (u) {
-              if (typeof u === "string" && u) urls.push(u);
-            });
-          }
-        } catch (e) {
-          /* skip */
-        }
-      }
-    );
-  }
-  let origin = "https://steamloopback.host";
-  try {
-    if (/^https?:/.test(win.location.origin)) origin = win.location.origin;
-  } catch (e) {
-    /* keep default */
-  }
-  urls.push(origin + "/assets/" + appId + "/library_hero.jpg");
-  urls.push(
-    "https://shared.steamstatic.com/store_item_assets/steam/apps/" + appId + "/library_hero.jpg"
-  );
-  urls.push("https://cdn.cloudflare.steamstatic.com/steam/apps/" + appId + "/library_hero.jpg");
-  return urls;
+function cached(map, appId) {
+  const hit = map.get(appId);
+  return hit && Date.now() - hit.at < ART_CACHE_MS ? hit : null;
 }
 
-/* Walk the candidate URLs until one loads, then show it. */
+function showArt(art, url) {
+  const value = url ? 'url("' + url.replace(/"/g, "%22") + '")' : "none";
+  if (art.style.backgroundImage !== value) art.style.backgroundImage = value;
+  if (url) art.removeAttribute("data-empty");
+  else art.setAttribute("data-empty", "");
+}
+
+/* Fallback when Steam's own backdrop is not on the page: walk the
+   candidate URLs until one loads. */
 function loadHero(appId, win, art) {
   const token = ++heroToken;
-  const show = function (url) {
-    if (token !== heroToken) return;
-    art.style.backgroundImage = url ? 'url("' + url.replace(/"/g, "%22") + '")' : "none";
-    if (url) art.removeAttribute("data-empty");
-    else art.setAttribute("data-empty", "");
-  };
-  if (heroCache.has(appId)) return show(heroCache.get(appId));
-  art.setAttribute("data-empty", "");
-  const urls = heroCandidates(appId, win);
+  const hit = cached(heroCache, appId);
+  if (hit) return showArt(art, hit.url);
+  const urls = artCandidates(appId, win, "hero");
   let i = 0;
   const probe = new win.Image();
   probe.onload = function () {
-    heroCache.set(appId, urls[i]);
-    show(urls[i]);
+    heroCache.set(appId, { at: Date.now(), url: urls[i] });
+    log("banner", appId, urls[i]);
+    if (token === heroToken) showArt(art, urls[i]);
   };
   probe.onerror = function () {
     i += 1;
     if (i < urls.length) probe.src = urls[i];
     else {
-      heroCache.set(appId, "");
-      show("");
+      heroCache.set(appId, { at: Date.now(), url: "" });
+      if (token === heroToken) showArt(art, "");
     }
   };
   if (urls.length) probe.src = urls[0];
@@ -412,6 +502,33 @@ html.psh-on [data-psh="row"] {
 
 [data-psh="stage"] {
   isolation: isolate;
+}
+
+/* Steam's own Home backdrop: hidden while ours is showing, so the two
+   never stack. */
+html.psh-on.psh-art-on img[data-psh-native] {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+[data-psh="hint"] {
+  pointer-events: none;
+}
+
+.psh-glyph {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: currentColor;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.psh-glyph > span {
+  color: #0b1018;
+  font-size: 0.62em;
 }
 
 [data-psh="hero"] {
@@ -499,32 +616,6 @@ html.psh-on [data-psh="row"] {
   line-height: 1.1;
   font-weight: 700;
   text-shadow: 0 4px 18px rgba(0, 0, 0, 0.6);
-}
-
-.psh-hint {
-  display: inline-flex;
-  align-items: center;
-  align-self: flex-start;
-  padding: 1vh 1.4vw 1vh 0.8vw;
-  border-radius: 999px;
-  font-size: 2.1vh;
-  font-weight: 600;
-  background: var(--psh-sheen), var(--psh-glass);
-  -webkit-backdrop-filter: var(--psh-blur);
-  backdrop-filter: var(--psh-blur);
-  box-shadow: var(--psh-rim), 0 8px 24px rgba(0, 0, 0, 0.28);
-}
-
-.psh-hint b {
-  display: inline-grid;
-  place-items: center;
-  width: 2.8vh;
-  height: 2.8vh;
-  margin-right: 0.7vw;
-  border-radius: 50%;
-  font-size: 1.6vh;
-  background: color-mix(in srgb, var(--psh-accent) 70%, transparent);
-  box-shadow: var(--psh-rim);
 }
 
 .psh-ach {
@@ -670,7 +761,7 @@ function el(doc, tag, cls, text) {
 
 function ensurePanel(doc, anchor) {
   let panel = doc.querySelector("[data-psh='panel']");
-  if (panel && panel.previousElementSibling !== anchor) {
+  if (panel && panel.parentElement !== anchor.parentElement) {
     panel.remove();
     panel = null;
   }
@@ -696,28 +787,22 @@ function renderPanel(doc, win, panel, appId) {
   const title = el(doc, "h2", "psh-title", name);
   inner.appendChild(title);
   if (settings.showLogo) {
-    const urls = logoCache.has(appId) ? [logoCache.get(appId)] : logoCandidates(appId, win);
+    const hit = cached(logoCache, appId);
+    const urls = hit ? [hit.url] : artCandidates(appId, win, "logo");
     const img = el(doc, "img", "psh-logo");
     img.alt = name;
     let i = 0;
     img.onload = function () {
-      if (token !== renderToken) return;
-      logoCache.set(appId, urls[i]);
-      title.replaceWith(img);
+      if (!hit) logoCache.set(appId, { at: Date.now(), url: urls[i] });
+      log("logo", appId, urls[i]);
+      if (token === renderToken) title.replaceWith(img);
     };
     img.onerror = function () {
       i += 1;
       if (i < urls.length) img.src = urls[i];
+      else log("no logo found for", appId);
     };
     if (urls.length) img.src = urls[0];
-  }
-
-  /* Quick Play hint */
-  if (settings.xToPlay) {
-    const hint = el(doc, "div", "psh-hint");
-    hint.appendChild(el(doc, "b", null, "X"));
-    hint.appendChild(doc.createTextNode("Quick Play"));
-    inner.appendChild(hint);
   }
 
   /* Achievements */
@@ -812,6 +897,119 @@ function ensureHero(doc, win, stage) {
   return hero;
 }
 
+/* Steam's own backdrop image for this app, if it is on the page. */
+function nativeArtFor(doc, row, appId, hide) {
+  let src = "";
+  nativeBackdrops(doc, row).forEach(function (img) {
+    if (hide) img.setAttribute("data-psh-native", "");
+    else img.removeAttribute("data-psh-native");
+    if (!src && appIdFromImg(img) === appId) src = img.currentSrc || img.src || "";
+  });
+  return src;
+}
+
+/* ------------------------------------------------------------------ */
+/* Footer hint: "X  Quick Play" beside Steam's own control hints        */
+/* ------------------------------------------------------------------ */
+
+function ownText(node) {
+  let t = "";
+  for (let n = node.firstChild; n; n = n.nextSibling) {
+    if (n.nodeType === 3) t += n.nodeValue;
+  }
+  return t.trim();
+}
+
+/* Finds the right-most hint in the bar along the bottom edge
+   (for example "B  BACK") by probing the screen, so no Steam class
+   names are needed. */
+function findFooterHint(doc, win) {
+  const vw = win.innerWidth;
+  const vh = win.innerHeight;
+  for (let y = vh - 6; y > vh * 0.9; y -= 6) {
+    for (let x = vw - 10; x > vw * 0.5; x -= 14) {
+      const node = doc.elementFromPoint(x, y);
+      if (!node || node.closest("[data-psh]")) continue;
+      const text = ownText(node);
+      if (!text || text.length > 24) continue;
+      let item = node;
+      while (item.parentElement && item.parentElement !== doc.body) {
+        const parent = item.parentElement;
+        const r = parent.getBoundingClientRect();
+        if (r.height > vh * 0.14) break;
+        const withText = [].filter.call(parent.children, function (c) {
+          return c.textContent.trim() && !c.hasAttribute("data-psh");
+        });
+        if (withText.length >= 2) return { item: item, label: node };
+        item = parent;
+      }
+    }
+  }
+  return null;
+}
+
+function removeHint(doc) {
+  const n = doc.querySelector("[data-psh='hint']");
+  if (n) n.remove();
+}
+
+function ensureFooterHint(doc, win, active) {
+  const existing = doc.querySelector("[data-psh='hint']");
+  if (!active) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) return;
+  if (Date.now() - hintTriedAt < 1200) return;
+  hintTriedAt = Date.now();
+
+  const found = findFooterHint(doc, win);
+  if (!found) {
+    log("footer hints not found");
+    return;
+  }
+  const labelText = ownText(found.label);
+  const clone = found.item.cloneNode(true);
+  clone.setAttribute("data-psh", "hint");
+  clone.removeAttribute("id");
+  [].forEach.call(clone.querySelectorAll("[id]"), function (n) {
+    n.removeAttribute("id");
+  });
+
+  /* Relabel the copy */
+  let relabelled = false;
+  [clone].concat([].slice.call(clone.querySelectorAll("*"))).forEach(function (n) {
+    if (relabelled || ownText(n) !== labelText) return;
+    for (let c = n.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 3 && c.nodeValue.trim()) {
+        c.nodeValue = "Quick Play";
+        relabelled = true;
+        break;
+      }
+    }
+  });
+  if (!relabelled) return;
+
+  /* Swap its button glyph for an X */
+  const srcGlyph = found.item.querySelector("svg, img");
+  const glyph = clone.querySelector("svg, img");
+  if (glyph) {
+    const size = srcGlyph ? Math.round(srcGlyph.getBoundingClientRect().height) : 0;
+    const x = el(doc, "span", "psh-glyph");
+    x.appendChild(el(doc, "span", null, "X"));
+    if (size > 0) {
+      x.style.width = size + "px";
+      x.style.height = size + "px";
+      x.style.fontSize = size + "px";
+    }
+    x.style.cssText += ";" + (glyph.getAttribute("style") || "").replace(/(^|;)\s*(width|height)[^;]*/g, "");
+    glyph.replaceWith(x);
+  }
+
+  found.item.parentElement.insertBefore(clone, found.item);
+  log("footer hint added beside", found.item);
+}
+
 function px(node, prop, value) {
   const v = Math.round(value) + "px";
   if (node.style[prop] !== v) node.style[prop] = v;
@@ -885,11 +1083,12 @@ function onGamepadButton(ev) {
 
 function teardown(doc) {
   if (!doc) return;
-  doc.documentElement.classList.remove("psh-on");
+  doc.documentElement.classList.remove("psh-on", "psh-art-on");
   const panel = doc.querySelector("[data-psh='panel']");
   if (panel) panel.hidden = true;
   const hero = doc.querySelector("[data-psh='hero']");
   if (hero) hero.hidden = true;
+  removeHint(doc);
 }
 
 function tick() {
@@ -931,19 +1130,34 @@ function tick() {
       const old = doc.querySelector("[data-psh='hero']");
       if (old) old.hidden = true;
     }
+    doc.documentElement.classList.toggle("psh-art-on", !!hero);
 
-    const appId = focusedAppId(row) || currentAppId || appIdFromImg(gameImgs(row)[0]);
+    const focused = focusedAppId(row);
+    const appId = focused || currentAppId || appIdFromImg(gameImgs(row)[0]);
+    ensureFooterHint(doc, win, !!focused && settings.xToPlay && settings.showHint);
     if (!appId) {
       panel.hidden = true;
       if (hero) hero.hidden = true;
       return;
     }
     panel.hidden = false;
+    requestAssets(appId);
+
+    /* Banner: reuse the image Steam itself is showing for this game
+       (custom artwork included) and hide Steam's copy. */
+    const nativeSrc = nativeArtFor(doc, row, appId, !!hero);
     if (hero) {
       hero.hidden = false;
-      if (hero.dataset.app !== String(appId)) {
-        hero.dataset.app = String(appId);
-        loadHero(appId, win, hero.firstElementChild);
+      const art = hero.firstElementChild;
+      const key = appId + "|" + nativeSrc;
+      if (hero.dataset.key !== key) {
+        hero.dataset.key = key;
+        if (nativeSrc) {
+          heroToken += 1;
+          showArt(art, nativeSrc);
+        } else {
+          loadHero(appId, win, art);
+        }
       }
     }
     if (appId !== currentAppId) {
@@ -967,13 +1181,21 @@ function stop() {
   timer = null;
   if (boundDoc) {
     boundDoc.removeEventListener("vgp_onbuttondown", onGamepadButton, true);
-    boundDoc.documentElement.classList.remove("psh-on");
+    boundDoc.documentElement.classList.remove("psh-on", "psh-art-on");
+    [].forEach.call(boundDoc.querySelectorAll("[data-psh-native]"), function (n) {
+      n.removeAttribute("data-psh-native");
+    });
+    [].forEach.call(boundDoc.querySelectorAll("[data-psh-anchor]"), function (n) {
+      n.removeAttribute("data-psh-anchor");
+    });
     const rootStyle = boundDoc.documentElement.style;
     [].slice.call(rootStyle).forEach(function (name) {
       if (name.indexOf("--psh-") === 0) rootStyle.removeProperty(name);
     });
     [].forEach.call(
-      boundDoc.querySelectorAll("[data-psh='panel'], [data-psh='hero'], #psh-style"),
+      boundDoc.querySelectorAll(
+        "[data-psh='panel'], [data-psh='hero'], [data-psh='hint'], #psh-style"
+      ),
       function (n) {
         n.remove();
       }
@@ -1207,7 +1429,8 @@ function Settings() {
       slider("scale", "Carousel size", 35, 100, 5, "%"),
       slider("panelScale", "Logo and info size", 60, 180, 5, "%"),
       toggle("showLogo", "Show game logo", "Falls back to the game's name if no logo is found.", true),
-      toggle("xToPlay", "X for Quick Play", "Launches the focused game straight from Home.", true)
+      toggle("xToPlay", "X for Quick Play", "Launches the focused game straight from Home.", false),
+      toggle("showHint", "Show Quick Play in the footer", "Adds it beside Steam's own control hints.", false)
     ),
     h(
       DFL.PanelSection,
