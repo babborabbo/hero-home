@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.5.0";
+const VERSION = "0.5.1";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -90,6 +90,7 @@ const ART_CACHE_MS = 2 * 60 * 1000;
 const logoCache = new Map(); // appId -> { at, url }
 const heroCache = new Map(); // appId -> { at, url }
 const detailsCache = new Map(); // appId -> { at, assets }
+const logoPending = new Map(); // appId -> Promise
 let heroToken = 0;
 let hintTriedAt = 0;
 
@@ -320,8 +321,16 @@ function requestAssets(appId) {
   detailsCache.set(appId, { at: Date.now(), assets: (hit && hit.assets) || null });
   const keep = function (d) {
     if (d && d.libraryAssets) {
+      const before = detailsCache.get(appId);
+      const first = !(before && before.assets);
       detailsCache.set(appId, { at: Date.now(), assets: d.libraryAssets });
-      if (currentAppId === appId && !logoCache.has(appId)) currentAppId = null; // redraw with the logo
+      /* First time Steam's record arrives for a game we found no logo
+         for: look again, now that we know where its logo lives. */
+      const known = logoCache.get(appId);
+      if (first && known && !known.url) {
+        logoCache.delete(appId);
+        if (currentAppId === appId) currentAppId = null;
+      }
     }
   };
   try {
@@ -412,6 +421,52 @@ function artCandidates(appId, win, kind) {
 function cached(map, appId) {
   const hit = map.get(appId);
   return hit && Date.now() - hit.at < ART_CACHE_MS ? hit : null;
+}
+
+/* Resolves to the first logo URL that loads, or "" when the game has
+   none. Results are remembered, so a game you have already passed shows
+   its logo at once. */
+function findLogo(appId, win) {
+  const hit = cached(logoCache, appId);
+  if (hit) return Promise.resolve(hit.url);
+  if (logoPending.has(appId)) return logoPending.get(appId);
+  const p = new Promise(function (resolve) {
+    const urls = artCandidates(appId, win, "logo");
+    let i = 0;
+    const probe = new win.Image();
+    const done = function (url) {
+      logoCache.set(appId, { at: Date.now(), url: url });
+      logoPending.delete(appId);
+      log(url ? "logo" : "no logo found for", appId, url);
+      resolve(url);
+    };
+    probe.onload = function () {
+      done(urls[i]);
+    };
+    probe.onerror = function () {
+      i += 1;
+      if (i < urls.length) probe.src = urls[i];
+      else done("");
+    };
+    if (urls.length) probe.src = urls[0];
+    else done("");
+  });
+  logoPending.set(appId, p);
+  return p;
+}
+
+/* Look up logos for the other games in the carousel ahead of time,
+   a couple per tick, so they are ready before you scroll to them. */
+function prefetchLogos(row, win) {
+  let started = 0;
+  gameImgs(row).some(function (img) {
+    const id = appIdFromImg(img);
+    if (id === null || cached(logoCache, id) || logoPending.has(id)) return false;
+    requestAssets(id);
+    findLogo(id, win);
+    started += 1;
+    return started >= 2;
+  });
 }
 
 function showArt(art, url, w, h) {
@@ -632,6 +687,12 @@ html.psh-on.psh-art-on img[data-psh-native] {
   zoom: var(--psh-panel-scale, 1);
 }
 
+.psh-head {
+  min-height: 6vh;
+  display: flex;
+  align-items: flex-end;
+}
+
 .psh-logo {
   max-width: 34vw;
   max-height: 20vh;
@@ -814,26 +875,36 @@ function renderPanel(doc, win, panel, appId) {
   const inner = el(doc, "div", "psh-inner");
   panel.appendChild(inner);
 
-  /* Logo, falling back to the game's name */
-  const title = el(doc, "h2", "psh-title", name);
-  inner.appendChild(title);
-  if (settings.showLogo) {
-    const hit = cached(logoCache, appId);
-    const urls = hit ? [hit.url] : artCandidates(appId, win, "logo");
+  /* Logo. The game's name appears only once we know there is no logo,
+     so it never flashes up ahead of one. */
+  const head = el(doc, "div", "psh-head");
+  inner.appendChild(head);
+  const showName = function () {
+    head.textContent = "";
+    head.appendChild(el(doc, "h2", "psh-title", name));
+  };
+  const showLogo = function (url) {
     const img = el(doc, "img", "psh-logo");
     img.alt = name;
-    let i = 0;
-    img.onload = function () {
-      if (!hit) logoCache.set(appId, { at: Date.now(), url: urls[i] });
-      log("logo", appId, urls[i]);
-      if (token === renderToken) title.replaceWith(img);
-    };
-    img.onerror = function () {
-      i += 1;
-      if (i < urls.length) img.src = urls[i];
-      else log("no logo found for", appId);
-    };
-    if (urls.length) img.src = urls[0];
+    img.onerror = showName;
+    img.src = url;
+    head.textContent = "";
+    head.appendChild(img);
+  };
+  if (!settings.showLogo) {
+    showName();
+  } else {
+    const hit = cached(logoCache, appId);
+    if (hit) {
+      if (hit.url) showLogo(hit.url);
+      else showName();
+    } else {
+      findLogo(appId, win).then(function (url) {
+        if (token !== renderToken) return;
+        if (url) showLogo(url);
+        else showName();
+      });
+    }
   }
 
   /* Achievements */
@@ -1174,6 +1245,7 @@ function tick() {
     }
     panel.hidden = false;
     requestAssets(appId);
+    if (settings.showLogo) prefetchLogos(row, win);
 
     /* Banner: reuse the image Steam itself is showing for this game
        (custom artwork included) and hide Steam's copy. */
