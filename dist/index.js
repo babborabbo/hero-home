@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.5.1";
+const VERSION = "0.6.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -47,6 +47,9 @@ const DEFAULTS = {
   artShade: 55, // left-side shade behind the logo, percent
   artFadeTop: 0, // top fade-in, percent of the banner's height
   artFade: 45, // bottom fade-out, percent of the banner's height
+  artFadeSides: 0, // left and right fade, percent of the banner's width
+  artRound: 0, // rounded vignette: 0 = off, 100 = full oval
+  artSoft: 60, // how gradual the rounded vignette's edge is
   settingsVersion: 2,
   debug: false,
 };
@@ -54,6 +57,7 @@ const DEFAULTS = {
 const ART_KEYS = [
   "showArt", "artSize", "artX", "artY", "artOpacity",
   "artBlend", "artBlur", "artDim", "artShade", "artFadeTop", "artFade",
+  "artFadeSides", "artRound", "artSoft",
 ];
 const ACH_POSITIONS = [
   ["below", "Under the logo"],
@@ -628,20 +632,16 @@ html.psh-on.psh-art-on img[data-psh-native] {
   opacity: calc(var(--psh-art-opacity, 85) / 100);
   mix-blend-mode: var(--psh-art-blend, normal);
   filter: blur(calc(var(--psh-art-blur, 0) * 1px));
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent 0%,
-    #000 calc(var(--psh-art-fade-top, 0) * 1%),
-    #000 calc(100% - var(--psh-art-fade, 45) * 1%),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0%,
-    #000 calc(var(--psh-art-fade-top, 0) * 1%),
-    #000 calc(100% - var(--psh-art-fade, 45) * 1%),
-    transparent 100%
-  );
+  /* Built by the plugin from the fade and vignette settings: several
+     gradients, kept only where all of them overlap. */
+  -webkit-mask-image: var(--psh-art-mask, none);
+  mask-image: var(--psh-art-mask, none);
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
   transition: opacity 280ms ease-out;
 }
 
@@ -1142,6 +1142,69 @@ function layout(win, panel, hero, stage) {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Banner mask: eased edge fades plus an optional rounded vignette     */
+/* ------------------------------------------------------------------ */
+
+const EASE_STEPS = 8;
+
+function ease(t) {
+  return t * t * (3 - 2 * t); // smoothstep: no visible band where a fade starts or ends
+}
+
+function maskStop(alpha, pos) {
+  return "rgba(0,0,0," + alpha.toFixed(3) + ") " + pos.toFixed(2) + "%";
+}
+
+/* A fade in over [0, a] and out over [100 - b, 100], eased at both ends. */
+function edgeStops(a, b) {
+  if (a + b > 100) {
+    const k = 100 / (a + b);
+    a *= k;
+    b *= k;
+  }
+  const out = [];
+  if (a > 0) {
+    for (let i = 0; i <= EASE_STEPS; i += 1) out.push(maskStop(ease(i / EASE_STEPS), (a * i) / EASE_STEPS));
+  } else {
+    out.push(maskStop(1, 0));
+  }
+  if (b > 0) {
+    for (let i = 0; i <= EASE_STEPS; i += 1) {
+      out.push(maskStop(1 - ease(i / EASE_STEPS), 100 - b + (b * i) / EASE_STEPS));
+    }
+  } else {
+    out.push(maskStop(1, 100));
+  }
+  return out.join(", ");
+}
+
+function buildMask() {
+  const layers = [
+    "linear-gradient(to bottom, " + edgeStops(settings.artFadeTop, settings.artFade) + ")",
+  ];
+  if (settings.artFadeSides > 0) {
+    layers.push(
+      "linear-gradient(to right, " + edgeStops(settings.artFadeSides, settings.artFadeSides) + ")"
+    );
+  }
+  if (settings.artRound > 0) {
+    /* Oval that shrinks from well outside the banner (corners barely
+       touched) down to one that just fits inside it. */
+    const radius = 50 + (100 - settings.artRound) * 1.1;
+    const inner = 100 - Math.max(1, settings.artSoft);
+    const stops = [];
+    for (let i = 0; i <= EASE_STEPS; i += 1) {
+      stops.push(maskStop(1 - ease(i / EASE_STEPS), inner + ((100 - inner) * i) / EASE_STEPS));
+    }
+    layers.push(
+      "radial-gradient(ellipse " + radius.toFixed(1) + "% " + radius.toFixed(1) + "% at 50% 50%, " +
+        stops.join(", ") + ")"
+    );
+  }
+  return layers.join(", ");
+}
+
 function applyVars(doc) {
   const st = doc.documentElement.style;
   const set = function (name, value) {
@@ -1158,8 +1221,7 @@ function applyVars(doc) {
   set("--psh-art-blur", settings.artBlur);
   set("--psh-art-dim", settings.artDim);
   set("--psh-art-shade", settings.artShade);
-  set("--psh-art-fade-top", settings.artFadeTop);
-  set("--psh-art-fade", settings.artFade);
+  set("--psh-art-mask", buildMask());
 }
 
 /* ------------------------------------------------------------------ */
@@ -1573,6 +1635,9 @@ function Settings() {
       slider("artShade", "Left shade", 0, 100, 5, "%", "Darkens the left side so the logo stays readable."),
       slider("artFadeTop", "Top fade", 0, 100, 5, "%", "Softens the banner's top edge when it sits below the top of the screen."),
       slider("artFade", "Bottom fade", 0, 100, 5, "%"),
+      slider("artFadeSides", "Side fade", 0, 50, 5, "%", "Softens the banner's left and right edges."),
+      slider("artRound", "Rounded vignette", 0, 100, 5, "%", "Rounds the fade off at the corners. 100% is a full oval."),
+      slider("artSoft", "Vignette softness", 0, 100, 5, "%", "How gradual the rounded edge is."),
       reset
     ),
     h(Updates),

@@ -32,7 +32,8 @@ bottom center), layout (row of cards, stacked list, icons only), how many
 recent unlocks to show, progress card, size.
 
 **Banner art**: on/off, size, horizontal and vertical position, opacity, blend
-mode, blur, darken, left shade, top fade, bottom fade, reset. Size 100% shows
+mode, blur, darken, left shade, top fade, bottom fade, side fade, rounded vignette, vignette
+softness, reset. Size 100% shows
 the banner's full width; from there the vertical position slides it up or down.
 
 The panel always fills the rest of the first screen, so the What's New /
