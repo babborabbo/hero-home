@@ -19,6 +19,9 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
+const VERSION = "0.3.0";
+const PLUGIN_NAME = "Hero Home";
+const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
 const DEFAULTS = {
   enabled: true,
@@ -990,6 +993,110 @@ function stop() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Updates                                                             */
+/* ------------------------------------------------------------------ */
+
+function newer(a, b) {
+  const pa = String(a).split(".").map(Number);
+  const pb = String(b).split(".").map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  }
+  return false;
+}
+
+/* Reads the version published in the repo's package.json. */
+function latestVersion() {
+  return window
+    .fetch(REPO_RAW + "package.json?t=" + Date.now(), { cache: "no-store" })
+    .then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    })
+    .then(function (pkg) {
+      return String(pkg.version || "");
+    });
+}
+
+/* Hands the zip to Decky's own installer, the same one "Install plugin
+   from URL" uses. Decky shows its usual confirmation before installing. */
+function installUpdate(version) {
+  const url = REPO_RAW + "HeroHome.zip?v=" + encodeURIComponent(version);
+  const backend = window.DeckyBackend;
+  if (backend && typeof backend.call === "function") {
+    return Promise.resolve(backend.call("utilities/install_plugin", url, PLUGIN_NAME, version));
+  }
+  const loader = window.DeckyPluginLoader;
+  if (loader && typeof loader.callServerMethod === "function") {
+    return Promise.resolve(
+      loader.callServerMethod("install_plugin", { artifact: url, name: PLUGIN_NAME, version: version })
+    );
+  }
+  return Promise.reject(new Error("Decky's installer is not reachable from this plugin."));
+}
+
+function Updates() {
+  const st = React.useState({ phase: "idle", latest: "", error: "" });
+  const u = st[0];
+  const setU = st[1];
+
+  const check = function () {
+    setU({ phase: "checking", latest: "", error: "" });
+    latestVersion()
+      .then(function (v) {
+        setU({ phase: newer(v, VERSION) ? "available" : "current", latest: v, error: "" });
+      })
+      .catch(function (e) {
+        setU({ phase: "error", latest: "", error: String((e && e.message) || e) });
+      });
+  };
+
+  React.useEffect(check, []);
+
+  const install = function () {
+    const target = u.latest;
+    setU({ phase: "installing", latest: target, error: "" });
+    installUpdate(target)
+      .then(function () {
+        setU({ phase: "sent", latest: target, error: "" });
+      })
+      .catch(function (e) {
+        setU({ phase: "error", latest: target, error: String((e && e.message) || e) });
+      });
+  };
+
+  let status = "Installed: v" + VERSION;
+  if (u.phase === "checking") status = "Checking for updates…";
+  if (u.phase === "current") status = "v" + VERSION + " is the latest version.";
+  if (u.phase === "available") status = "v" + u.latest + " is available (installed: v" + VERSION + ").";
+  if (u.phase === "installing") status = "Starting the install of v" + u.latest + "…";
+  if (u.phase === "sent") status = "Confirm the install in Decky's prompt to finish updating.";
+  if (u.phase === "error") status = "Update check failed: " + u.error;
+
+  const canInstall = u.phase === "available" && DFL.ButtonItem;
+  return h(
+    DFL.PanelSection,
+    { title: "Updates" },
+    h(DFL.PanelSectionRow, null, h("div", { style: { fontSize: "0.9em", opacity: 0.85 } }, status)),
+    DFL.ButtonItem
+      ? h(
+          DFL.PanelSectionRow,
+          null,
+          h(
+            DFL.ButtonItem,
+            {
+              layout: "below",
+              disabled: u.phase === "checking" || u.phase === "installing",
+              onClick: canInstall ? install : check,
+            },
+            canInstall ? "Update to v" + u.latest : "Check for updates"
+          )
+        )
+      : null
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Quick Access settings                                               */
 /* ------------------------------------------------------------------ */
 
@@ -1139,6 +1246,7 @@ function Settings() {
       slider("artFade", "Bottom fade", 0, 100, 5, "%"),
       reset
     ),
+    h(Updates),
     h(
       DFL.PanelSection,
       { title: "Troubleshooting" },

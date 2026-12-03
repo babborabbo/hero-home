@@ -16,6 +16,12 @@ works without it.
 Manual alternative: unzip so the files sit in `~/homebrew/plugins/HeroHome/`
 (that folder is owned by root, so use `sudo`), then restart Steam.
 
+## Updating
+
+Open Decky → Hero Home in the Quick Access menu and scroll to **Updates**.
+The plugin checks this repository for a newer version; press **Update** and
+confirm Decky's install prompt. No URL needed after the first install.
+
 ## Options
 
 **Home layout**: master switch, carousel size, logo and info size, game logo,
