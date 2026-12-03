@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -37,7 +37,7 @@ const DEFAULTS = {
   achProgress: true, // show the "12 of 40" card
   achScale: 100, // percent
   showArt: true,
-  artSize: 100, // percent; 100 = fill the screen
+  artSize: 175, // percent of screen width; 100 = whole banner visible
   artX: 50, // focal point, percent from left
   artY: 25, // focal point, percent from top
   artOpacity: 85,
@@ -45,13 +45,15 @@ const DEFAULTS = {
   artBlur: 0, // px
   artDim: 20, // overall darkening, percent
   artShade: 55, // left-side shade behind the logo, percent
-  artFade: 45, // bottom fade-out, percent of screen height
+  artFadeTop: 0, // top fade-in, percent of the banner's height
+  artFade: 45, // bottom fade-out, percent of the banner's height
+  settingsVersion: 2,
   debug: false,
 };
 
 const ART_KEYS = [
   "showArt", "artSize", "artX", "artY", "artOpacity",
-  "artBlend", "artBlur", "artDim", "artShade", "artFade",
+  "artBlend", "artBlur", "artDim", "artShade", "artFadeTop", "artFade",
 ];
 const ACH_POSITIONS = [
   ["below", "Under the logo"],
@@ -98,7 +100,14 @@ let hintTriedAt = 0;
 function loadSettings() {
   try {
     const raw = window.localStorage.getItem(SETTINGS_KEY);
-    return Object.assign({}, DEFAULTS, raw ? JSON.parse(raw) : {});
+    const saved = raw ? JSON.parse(raw) : {};
+    /* Before 0.5, banner size 100 meant "fill the screen". It now means
+       "whole banner visible", so carry old values over to the same look. */
+    if (saved.settingsVersion == null && typeof saved.artSize === "number") {
+      saved.artSize = Math.min(300, Math.round((saved.artSize * 1.75) / 5) * 5);
+    }
+    saved.settingsVersion = DEFAULTS.settingsVersion;
+    return Object.assign({}, DEFAULTS, saved);
   } catch (e) {
     return Object.assign({}, DEFAULTS);
   }
@@ -405,9 +414,10 @@ function cached(map, appId) {
   return hit && Date.now() - hit.at < ART_CACHE_MS ? hit : null;
 }
 
-function showArt(art, url) {
+function showArt(art, url, w, h) {
   const value = url ? 'url("' + url.replace(/"/g, "%22") + '")' : "none";
   if (art.style.backgroundImage !== value) art.style.backgroundImage = value;
+  if (w > 0 && h > 0) art.style.aspectRatio = w + " / " + h;
   if (url) art.removeAttribute("data-empty");
   else art.setAttribute("data-empty", "");
 }
@@ -417,14 +427,16 @@ function showArt(art, url) {
 function loadHero(appId, win, art) {
   const token = ++heroToken;
   const hit = cached(heroCache, appId);
-  if (hit) return showArt(art, hit.url);
+  if (hit) return showArt(art, hit.url, hit.w, hit.h);
   const urls = artCandidates(appId, win, "hero");
   let i = 0;
   const probe = new win.Image();
   probe.onload = function () {
-    heroCache.set(appId, { at: Date.now(), url: urls[i] });
+    const w = probe.naturalWidth;
+    const h = probe.naturalHeight;
+    heroCache.set(appId, { at: Date.now(), url: urls[i], w: w, h: h });
     log("banner", appId, urls[i]);
-    if (token === heroToken) showArt(art, urls[i]);
+    if (token === heroToken) showArt(art, urls[i], w, h);
   };
   probe.onerror = function () {
     i += 1;
@@ -537,25 +549,44 @@ html.psh-on.psh-art-on img[data-psh-native] {
   overflow: hidden;
   pointer-events: none;
   background: var(--cw-base, #0b1018);
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--psh-art-fade, 45) * 1%), transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--psh-art-fade, 45) * 1%), transparent 100%);
 }
 
 [data-psh="hero"][hidden] {
   display: none;
 }
 
+/* The banner keeps its own shape. Size is a share of the screen width:
+   100% shows the whole banner edge to edge, larger values crop the
+   sides. Position slides it within whatever room is left. */
 .psh-art {
+  --sz: var(--psh-art-size, 175);
+  --x: var(--psh-art-x, 50);
+  --y: var(--psh-art-y, 25);
   position: absolute;
-  inset: 0;
+  width: calc(var(--sz) * 1%);
+  aspect-ratio: 1920 / 620;
+  left: calc(var(--x) * 1%);
+  top: calc(var(--y) * 1%);
+  transform: translate(calc(var(--x) * -1%), calc(var(--y) * -1%));
   background-repeat: no-repeat;
-  background-size: cover;
-  background-position: calc(var(--psh-art-x, 50) * 1%) calc(var(--psh-art-y, 25) * 1%);
-  transform-origin: calc(var(--psh-art-x, 50) * 1%) calc(var(--psh-art-y, 25) * 1%);
-  transform: scale(calc(var(--psh-art-size, 100) / 100));
+  background-size: 100% 100%;
   opacity: calc(var(--psh-art-opacity, 85) / 100);
   mix-blend-mode: var(--psh-art-blend, normal);
   filter: blur(calc(var(--psh-art-blur, 0) * 1px));
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 calc(var(--psh-art-fade-top, 0) * 1%),
+    #000 calc(100% - var(--psh-art-fade, 45) * 1%),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 calc(var(--psh-art-fade-top, 0) * 1%),
+    #000 calc(100% - var(--psh-art-fade, 45) * 1%),
+    transparent 100%
+  );
   transition: opacity 280ms ease-out;
 }
 
@@ -899,13 +930,13 @@ function ensureHero(doc, win, stage) {
 
 /* Steam's own backdrop image for this app, if it is on the page. */
 function nativeArtFor(doc, row, appId, hide) {
-  let src = "";
+  let found = null;
   nativeBackdrops(doc, row).forEach(function (img) {
     if (hide) img.setAttribute("data-psh-native", "");
     else img.removeAttribute("data-psh-native");
-    if (!src && appIdFromImg(img) === appId) src = img.currentSrc || img.src || "";
+    if (!found && appIdFromImg(img) === appId && (img.currentSrc || img.src)) found = img;
   });
-  return src;
+  return found;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1056,6 +1087,7 @@ function applyVars(doc) {
   set("--psh-art-blur", settings.artBlur);
   set("--psh-art-dim", settings.artDim);
   set("--psh-art-shade", settings.artShade);
+  set("--psh-art-fade-top", settings.artFadeTop);
   set("--psh-art-fade", settings.artFade);
 }
 
@@ -1145,16 +1177,17 @@ function tick() {
 
     /* Banner: reuse the image Steam itself is showing for this game
        (custom artwork included) and hide Steam's copy. */
-    const nativeSrc = nativeArtFor(doc, row, appId, !!hero);
+    const nativeImg = nativeArtFor(doc, row, appId, !!hero);
+    const nativeSrc = nativeImg ? nativeImg.currentSrc || nativeImg.src : "";
     if (hero) {
       hero.hidden = false;
       const art = hero.firstElementChild;
-      const key = appId + "|" + nativeSrc;
+      const key = appId + "|" + nativeSrc + "|" + (nativeImg ? nativeImg.naturalWidth : 0);
       if (hero.dataset.key !== key) {
         hero.dataset.key = key;
         if (nativeSrc) {
           heroToken += 1;
-          showArt(art, nativeSrc);
+          showArt(art, nativeSrc, nativeImg.naturalWidth, nativeImg.naturalHeight);
         } else {
           loadHero(appId, win, art);
         }
@@ -1458,7 +1491,7 @@ function Settings() {
       DFL.PanelSection,
       { title: "Banner art" },
       toggle("showArt", "Show banner art", undefined, false),
-      slider("artSize", "Size", 100, 250, 5, "%", "100% fills the screen."),
+      slider("artSize", "Size", 100, 300, 5, "%", "100% shows the banner's full width. Larger sizes crop the sides."),
       slider("artX", "Horizontal position", 0, 100, 1, "%"),
       slider("artY", "Vertical position", 0, 100, 1, "%"),
       slider("artOpacity", "Opacity", 0, 100, 5, "%"),
@@ -1466,6 +1499,7 @@ function Settings() {
       slider("artBlur", "Blur", 0, 60, 2, "px"),
       slider("artDim", "Darken", 0, 90, 5, "%"),
       slider("artShade", "Left shade", 0, 100, 5, "%", "Darkens the left side so the logo stays readable."),
+      slider("artFadeTop", "Top fade", 0, 100, 5, "%", "Softens the banner's top edge when it sits below the top of the screen."),
       slider("artFade", "Bottom fade", 0, 100, 5, "%"),
       reset
     ),
