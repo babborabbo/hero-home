@@ -24,8 +24,10 @@ confirm Decky's install prompt. No URL needed after the first install.
 
 ## Options
 
-**Home layout**: master switch, carousel size, logo and info size, game logo,
+**Home layout**: master switch, carousel size, logo and info size,
 X for Quick Play, Quick Play hint in Steam's footer.
+
+**Logo**: on/off, position preset, horizontal and vertical offset, size.
 
 **Achievements**: on/off, position (under the logo, bottom right, right side,
 bottom center), layout (row of cards, stacked list, icons only), how many

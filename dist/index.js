@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -28,6 +28,10 @@ const DEFAULTS = {
   scale: 70, // carousel size, percent of stock
   panelScale: 100, // logo / achievements size, percent
   showLogo: true,
+  logoPos: "flow", // flow = bottom left, above the achievements
+  logoX: 0, // fine offset, percent of screen width
+  logoY: 0, // fine offset, percent of screen height
+  logoScale: 100, // percent
   showAchievements: true,
   xToPlay: true,
   showHint: true, // "Quick Play" in Steam's footer
@@ -58,6 +62,15 @@ const ART_KEYS = [
   "showArt", "artSize", "artX", "artY", "artOpacity",
   "artBlend", "artBlur", "artDim", "artShade", "artFadeTop", "artFade",
   "artFadeSides", "artRound", "artSoft",
+];
+const LOGO_POSITIONS = [
+  ["flow", "Bottom left (above achievements)"],
+  ["left", "Left, centered"],
+  ["top-left", "Top left"],
+  ["center", "Center"],
+  ["bottom-center", "Bottom center"],
+  ["right", "Right, centered"],
+  ["bottom-right", "Bottom right"],
 ];
 const ACH_POSITIONS = [
   ["below", "Under the logo"],
@@ -691,6 +704,68 @@ html.psh-on.psh-art-on img[data-psh-native] {
   min-height: 6vh;
   display: flex;
   align-items: flex-end;
+  zoom: var(--psh-logo-scale, 1);
+  /* fine offset, independent of the preset's own centering */
+  translate: calc(var(--psh-logo-x, 0) * 1vw) calc(var(--psh-logo-y, 0) * 1vh);
+}
+
+.psh-head:not([data-pos="flow"]) {
+  position: absolute;
+  min-height: 0;
+}
+
+.psh-head[data-pos="left"] {
+  left: 2.8vw;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.psh-head[data-pos="top-left"] {
+  left: 2.8vw;
+  top: 4vh;
+}
+
+.psh-head[data-pos="center"] {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.psh-head[data-pos="bottom-center"] {
+  left: 50%;
+  bottom: 10vh;
+  transform: translateX(-50%);
+}
+
+.psh-head[data-pos="right"] {
+  right: 2.8vw;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.psh-head[data-pos="bottom-right"] {
+  right: 2.8vw;
+  bottom: 10vh;
+}
+
+.psh-head[data-pos="center"] .psh-logo,
+.psh-head[data-pos="bottom-center"] .psh-logo {
+  object-position: center bottom;
+}
+
+.psh-head[data-pos="right"] .psh-logo,
+.psh-head[data-pos="bottom-right"] .psh-logo {
+  object-position: right bottom;
+}
+
+.psh-head[data-pos="center"] .psh-title,
+.psh-head[data-pos="bottom-center"] .psh-title {
+  text-align: center;
+}
+
+.psh-head[data-pos="right"] .psh-title,
+.psh-head[data-pos="bottom-right"] .psh-title {
+  text-align: right;
 }
 
 .psh-logo {
@@ -878,7 +953,9 @@ function renderPanel(doc, win, panel, appId) {
   /* Logo. The game's name appears only once we know there is no logo,
      so it never flashes up ahead of one. */
   const head = el(doc, "div", "psh-head");
-  inner.appendChild(head);
+  head.setAttribute("data-pos", settings.logoPos);
+  /* "flow" sits above the achievements; other positions pin to the panel */
+  (settings.logoPos === "flow" ? inner : panel).appendChild(head);
   const showName = function () {
     head.textContent = "";
     head.appendChild(el(doc, "h2", "psh-title", name));
@@ -1213,6 +1290,9 @@ function applyVars(doc) {
   set("--psh-scale", settings.scale / 100);
   set("--psh-panel-scale", settings.panelScale / 100);
   set("--psh-ach-scale", settings.achScale / 100);
+  set("--psh-logo-scale", settings.logoScale / 100);
+  set("--psh-logo-x", settings.logoX);
+  set("--psh-logo-y", settings.logoY);
   set("--psh-art-size", settings.artSize);
   set("--psh-art-x", settings.artX);
   set("--psh-art-y", settings.artY);
@@ -1595,9 +1675,17 @@ function Settings() {
       toggle("enabled", "Use console-style Home", undefined, true),
       slider("scale", "Carousel size", 35, 100, 5, "%"),
       slider("panelScale", "Logo and info size", 60, 180, 5, "%"),
-      toggle("showLogo", "Show game logo", "Falls back to the game's name if no logo is found.", true),
       toggle("xToPlay", "X for Quick Play", "Launches the focused game straight from Home.", false),
       toggle("showHint", "Show Quick Play in the footer", "Adds it beside Steam's own control hints.", false)
+    ),
+    h(
+      DFL.PanelSection,
+      { title: "Logo" },
+      toggle("showLogo", "Show game logo", "Falls back to the game's name if no logo is found.", true),
+      dropdown("logoPos", "Position", LOGO_POSITIONS, true),
+      slider("logoX", "Horizontal offset", -50, 50, 1, "%", "Nudges the logo left or right from its position."),
+      slider("logoY", "Vertical offset", -50, 50, 1, "%", "Nudges the logo up or down from its position."),
+      slider("logoScale", "Size", 50, 250, 5, "%")
     ),
     h(
       DFL.PanelSection,
