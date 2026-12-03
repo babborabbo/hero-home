@@ -22,12 +22,53 @@ const h = React.createElement;
 const SETTINGS_KEY = "herohome-settings";
 const DEFAULTS = {
   enabled: true,
-  scale: 55, // carousel size, percent of stock
+  scale: 70, // carousel size, percent of stock
+  panelScale: 100, // logo / achievements size, percent
   showLogo: true,
   showAchievements: true,
   xToPlay: true,
+  achPosition: "below", // below | bottom-right | right | bottom-center
+  achLayout: "row", // row | column | icons
+  achCount: 3, // recent unlocks shown
+  achProgress: true, // show the "12 of 40" card
+  achScale: 100, // percent
+  showArt: true,
+  artSize: 100, // percent; 100 = fill the screen
+  artX: 50, // focal point, percent from left
+  artY: 25, // focal point, percent from top
+  artOpacity: 85,
+  artBlend: "normal",
+  artBlur: 0, // px
+  artDim: 20, // overall darkening, percent
+  artShade: 55, // left-side shade behind the logo, percent
+  artFade: 45, // bottom fade-out, percent of screen height
   debug: false,
 };
+
+const ART_KEYS = [
+  "showArt", "artSize", "artX", "artY", "artOpacity",
+  "artBlend", "artBlur", "artDim", "artShade", "artFade",
+];
+const ACH_POSITIONS = [
+  ["below", "Under the logo"],
+  ["bottom-right", "Bottom right"],
+  ["right", "Right side, centered"],
+  ["bottom-center", "Bottom center"],
+];
+const ACH_LAYOUTS = [
+  ["row", "Cards in a row"],
+  ["column", "Stacked list"],
+  ["icons", "Icons only"],
+];
+const BLEND_MODES = [
+  ["normal", "Normal"],
+  ["soft-light", "Soft light"],
+  ["overlay", "Overlay"],
+  ["screen", "Screen"],
+  ["luminosity", "Luminosity"],
+  ["multiply", "Multiply"],
+  ["color-dodge", "Glow"],
+];
 
 const ASSET_RE = /\/(?:assets|customimages|apps)\/(\d+)[\/_p.]/;
 const ACH_CACHE_MS = 5 * 60 * 1000;
@@ -40,6 +81,8 @@ let currentAppId = null;
 let renderToken = 0;
 const achCache = new Map();
 const logoCache = new Map();
+const heroCache = new Map();
+let heroToken = 0;
 
 /* ------------------------------------------------------------------ */
 /* Settings                                                            */
@@ -54,14 +97,14 @@ function loadSettings() {
   }
 }
 
-function saveSettings(patch) {
+function saveSettings(patch, redraw) {
   settings = Object.assign({}, settings, patch);
   try {
     window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch (e) {
     /* storage unavailable: settings last until restart */
   }
-  currentAppId = null; // force a redraw
+  if (redraw) currentAppId = null; // rebuild the panel
   tick();
 }
 
@@ -239,6 +282,68 @@ function logoCandidates(appId, win) {
   return urls;
 }
 
+function heroCandidates(appId, win) {
+  const urls = [];
+  const ov = overview(appId);
+  const store = window.appStore;
+  if (ov && store) {
+    ["GetCustomHeroImageURLs", "GetHeroImageURLs", "GetLibraryHeroImageURLs"].forEach(
+      function (name) {
+        try {
+          if (typeof store[name] === "function") {
+            [].concat(store[name](ov) || []).forEach(function (u) {
+              if (typeof u === "string" && u) urls.push(u);
+            });
+          }
+        } catch (e) {
+          /* skip */
+        }
+      }
+    );
+  }
+  let origin = "https://steamloopback.host";
+  try {
+    if (/^https?:/.test(win.location.origin)) origin = win.location.origin;
+  } catch (e) {
+    /* keep default */
+  }
+  urls.push(origin + "/assets/" + appId + "/library_hero.jpg");
+  urls.push(
+    "https://shared.steamstatic.com/store_item_assets/steam/apps/" + appId + "/library_hero.jpg"
+  );
+  urls.push("https://cdn.cloudflare.steamstatic.com/steam/apps/" + appId + "/library_hero.jpg");
+  return urls;
+}
+
+/* Walk the candidate URLs until one loads, then show it. */
+function loadHero(appId, win, art) {
+  const token = ++heroToken;
+  const show = function (url) {
+    if (token !== heroToken) return;
+    art.style.backgroundImage = url ? 'url("' + url.replace(/"/g, "%22") + '")' : "none";
+    if (url) art.removeAttribute("data-empty");
+    else art.setAttribute("data-empty", "");
+  };
+  if (heroCache.has(appId)) return show(heroCache.get(appId));
+  art.setAttribute("data-empty", "");
+  const urls = heroCandidates(appId, win);
+  let i = 0;
+  const probe = new win.Image();
+  probe.onload = function () {
+    heroCache.set(appId, urls[i]);
+    show(urls[i]);
+  };
+  probe.onerror = function () {
+    i += 1;
+    if (i < urls.length) probe.src = urls[i];
+    else {
+      heroCache.set(appId, "");
+      show("");
+    }
+  };
+  if (urls.length) probe.src = urls[0];
+}
+
 function getAchievements(appId) {
   const hit = achCache.get(appId);
   if (hit && Date.now() - hit.at < ACH_CACHE_MS) return Promise.resolve(hit.data);
@@ -260,7 +365,7 @@ function getAchievements(appId) {
         .sort(function (a, b) {
           return (b.rtUnlocked || 0) - (a.rtUnlocked || 0);
         });
-      const data = { total: list.length, done: unlocked.length, recent: unlocked.slice(0, 3) };
+      const data = { total: list.length, done: unlocked.length, recent: unlocked.slice(0, 6) };
       achCache.set(appId, { at: Date.now(), data: data });
       return data;
     })
@@ -302,6 +407,50 @@ html.psh-on [data-psh="row"] {
   zoom: var(--psh-scale, 0.55);
 }
 
+[data-psh="stage"] {
+  isolation: isolate;
+}
+
+[data-psh="hero"] {
+  position: absolute;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--cw-base, #0b1018);
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--psh-art-fade, 45) * 1%), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--psh-art-fade, 45) * 1%), transparent 100%);
+}
+
+[data-psh="hero"][hidden] {
+  display: none;
+}
+
+.psh-art {
+  position: absolute;
+  inset: 0;
+  background-repeat: no-repeat;
+  background-size: cover;
+  background-position: calc(var(--psh-art-x, 50) * 1%) calc(var(--psh-art-y, 25) * 1%);
+  transform-origin: calc(var(--psh-art-x, 50) * 1%) calc(var(--psh-art-y, 25) * 1%);
+  transform: scale(calc(var(--psh-art-size, 100) / 100));
+  opacity: calc(var(--psh-art-opacity, 85) / 100);
+  mix-blend-mode: var(--psh-art-blend, normal);
+  filter: blur(calc(var(--psh-art-blur, 0) * 1px));
+  transition: opacity 280ms ease-out;
+}
+
+.psh-art[data-empty] {
+  opacity: 0;
+}
+
+.psh-shade {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(0, 0, 0, calc(var(--psh-art-shade, 55) / 100)) 0%, rgba(0, 0, 0, 0) 62%),
+    rgba(0, 0, 0, calc(var(--psh-art-dim, 20) / 100));
+}
+
 [data-psh="panel"] {
   --psh-accent: var(--cw-accent, #6cc4ff);
   --psh-glass: var(--cw-glass-3, rgba(160, 185, 215, 0.22));
@@ -309,18 +458,27 @@ html.psh-on [data-psh="row"] {
   --psh-sheen: var(--cw-sheen, linear-gradient(135deg, rgba(255,255,255,.18), rgba(255,255,255,0) 60%));
   --psh-blur: var(--cw-backdrop, blur(22px) saturate(170%));
   box-sizing: border-box;
+  /* min-height is set by the plugin so the panel always ends at the
+     bottom of the screen, whatever the carousel size */
   min-height: 46vh;
-  padding: 3vh 2.8vw 4vh;
+  padding: 3vh 2.8vw 10vh;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  gap: 2.2vh;
   color: #f4f8fc;
   font-family: inherit;
+  position: relative;
 }
 
 [data-psh="panel"][hidden] {
   display: none;
+}
+
+.psh-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 2.2vh;
+  zoom: var(--psh-panel-scale, 1);
 }
 
 .psh-logo {
@@ -340,43 +498,18 @@ html.psh-on [data-psh="row"] {
   text-shadow: 0 4px 18px rgba(0, 0, 0, 0.6);
 }
 
-.psh-actions {
-  display: flex;
+.psh-hint {
+  display: inline-flex;
   align-items: center;
-  gap: 1.4vw;
-}
-
-.psh-play {
-  appearance: none;
-  border: none;
-  cursor: pointer;
-  min-width: 15vw;
-  min-height: 48px;
-  padding: 1.5vh 3vw;
+  align-self: flex-start;
+  padding: 1vh 1.4vw 1vh 0.8vw;
   border-radius: 999px;
-  font: inherit;
-  font-size: 2.5vh;
-  font-weight: 700;
-  color: #fff;
-  background: var(--psh-sheen),
-    color-mix(in srgb, var(--psh-accent) 62%, transparent);
+  font-size: 2.1vh;
+  font-weight: 600;
+  background: var(--psh-sheen), var(--psh-glass);
   -webkit-backdrop-filter: var(--psh-blur);
   backdrop-filter: var(--psh-blur);
-  box-shadow: var(--psh-rim), 0 10px 28px rgba(0, 0, 0, 0.35);
-  transition: transform 120ms ease-out;
-}
-
-.psh-play:hover {
-  transform: scale(1.03);
-}
-
-.psh-play:active {
-  transform: scale(0.97);
-}
-
-.psh-hint {
-  font-size: 1.9vh;
-  opacity: 0.75;
+  box-shadow: var(--psh-rim), 0 8px 24px rgba(0, 0, 0, 0.28);
 }
 
 .psh-hint b {
@@ -384,10 +517,10 @@ html.psh-on [data-psh="row"] {
   place-items: center;
   width: 2.8vh;
   height: 2.8vh;
-  margin-right: 0.5vw;
+  margin-right: 0.7vw;
   border-radius: 50%;
   font-size: 1.6vh;
-  background: var(--psh-glass);
+  background: color-mix(in srgb, var(--psh-accent) 70%, transparent);
   box-shadow: var(--psh-rim);
 }
 
@@ -396,6 +529,57 @@ html.psh-on [data-psh="row"] {
   align-items: stretch;
   gap: 1vw;
   flex-wrap: wrap;
+  zoom: var(--psh-ach-scale, 1);
+}
+
+.psh-ach[data-pos="bottom-right"] {
+  position: absolute;
+  right: 2.8vw;
+  bottom: 10vh;
+  max-width: 60vw;
+  justify-content: flex-end;
+}
+
+.psh-ach[data-pos="right"] {
+  position: absolute;
+  right: 2.8vw;
+  top: 50%;
+  transform: translateY(-50%);
+  max-width: 45vw;
+  justify-content: flex-end;
+}
+
+.psh-ach[data-pos="bottom-center"] {
+  position: absolute;
+  left: 50%;
+  bottom: 10vh;
+  transform: translateX(-50%);
+  max-width: 70vw;
+  justify-content: center;
+}
+
+.psh-ach[data-layout="column"] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 1vh;
+}
+
+.psh-ach[data-layout="column"] .psh-card {
+  max-width: 30vw;
+}
+
+.psh-ach[data-layout="icons"] {
+  gap: 0.6vw;
+  align-items: center;
+}
+
+.psh-ach[data-layout="icons"] .psh-card:not(.psh-progress) {
+  padding: 0.8vh;
+  border-radius: 16px;
+}
+
+.psh-ach[data-layout="icons"] .psh-card:not(.psh-progress) .psh-card-text {
+  display: none;
 }
 
 .psh-card {
@@ -459,7 +643,7 @@ html.psh-on [data-psh="row"] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .psh-play {
+  .psh-art {
     transition: none;
   }
 }
@@ -502,10 +686,12 @@ function renderPanel(doc, win, panel, appId) {
   const ov = overview(appId);
   const name = (ov && ov.display_name) || "";
   panel.textContent = "";
+  const inner = el(doc, "div", "psh-inner");
+  panel.appendChild(inner);
 
   /* Logo, falling back to the game's name */
   const title = el(doc, "h2", "psh-title", name);
-  panel.appendChild(title);
+  inner.appendChild(title);
   if (settings.showLogo) {
     const urls = logoCache.has(appId) ? [logoCache.get(appId)] : logoCandidates(appId, win);
     const img = el(doc, "img", "psh-logo");
@@ -523,27 +709,21 @@ function renderPanel(doc, win, panel, appId) {
     if (urls.length) img.src = urls[0];
   }
 
-  /* Play */
-  const actions = el(doc, "div", "psh-actions");
-  const play = el(doc, "button", "psh-play", "Play");
-  play.type = "button";
-  play.setAttribute("aria-label", name ? "Play " + name : "Play");
-  play.addEventListener("click", function () {
-    launch(appId);
-  });
-  actions.appendChild(play);
+  /* Quick Play hint */
   if (settings.xToPlay) {
-    const hint = el(doc, "span", "psh-hint");
+    const hint = el(doc, "div", "psh-hint");
     hint.appendChild(el(doc, "b", null, "X"));
-    hint.appendChild(doc.createTextNode("Play now"));
-    actions.appendChild(hint);
+    hint.appendChild(doc.createTextNode("Quick Play"));
+    inner.appendChild(hint);
   }
-  panel.appendChild(actions);
 
   /* Achievements */
   if (settings.showAchievements) {
     const strip = el(doc, "div", "psh-ach");
-    panel.appendChild(strip);
+    strip.setAttribute("data-pos", settings.achPosition);
+    strip.setAttribute("data-layout", settings.achLayout);
+    /* "below" flows under the logo; other positions pin to the panel */
+    (settings.achPosition === "below" ? inner : panel).appendChild(strip);
     getAchievements(appId).then(function (data) {
       if (token !== renderToken || !data) return;
       const prog = el(doc, "div", "psh-card psh-progress");
@@ -554,10 +734,11 @@ function renderPanel(doc, win, panel, appId) {
       fill.style.width = Math.round((data.done / data.total) * 100) + "%";
       bar.appendChild(fill);
       prog.appendChild(bar);
-      strip.appendChild(prog);
+      if (settings.achProgress) strip.appendChild(prog);
 
-      data.recent.forEach(function (a) {
+      data.recent.slice(0, settings.achCount).forEach(function (a) {
         const card = el(doc, "div", "psh-card");
+        card.title = a.strName || "";
         const src = achievementIcon(appId, a);
         if (src) {
           const icon = el(doc, "img");
@@ -579,6 +760,102 @@ function renderPanel(doc, win, panel, appId) {
       });
     });
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Banner art and first-screen geometry                                */
+/* ------------------------------------------------------------------ */
+
+function findScroller(node, win) {
+  let p = node.parentElement;
+  while (p && p !== node.ownerDocument.body) {
+    const oy = win.getComputedStyle(p).overflowY;
+    if (oy === "auto" || oy === "scroll") return p;
+    p = p.parentElement;
+  }
+  return null;
+}
+
+function ensureHero(doc, win, stage) {
+  let hero = doc.querySelector("[data-psh='hero']");
+  if (hero && hero.parentElement !== stage) {
+    hero.remove();
+    hero = null;
+  }
+  if (!hero) {
+    [].forEach.call(doc.querySelectorAll("[data-psh='stage']"), function (n) {
+      n.removeAttribute("data-psh");
+      if (n.dataset.pshPos) {
+        n.style.position = "";
+        delete n.dataset.pshPos;
+      }
+    });
+    stage.setAttribute("data-psh", "stage");
+    if (win.getComputedStyle(stage).position === "static") {
+      stage.style.position = "relative";
+      stage.dataset.pshPos = "1";
+    }
+    hero = el(doc, "div");
+    hero.setAttribute("data-psh", "hero");
+    hero.setAttribute("aria-hidden", "true");
+    const art = el(doc, "div", "psh-art");
+    art.setAttribute("data-empty", "");
+    hero.appendChild(art);
+    hero.appendChild(el(doc, "div", "psh-shade"));
+    stage.prepend(hero);
+    heroToken += 1;
+    log("banner layer added to", stage);
+  }
+  return hero;
+}
+
+function px(node, prop, value) {
+  const v = Math.round(value) + "px";
+  if (node.style[prop] !== v) node.style[prop] = v;
+}
+
+/* Make the panel end exactly at the bottom of the first screen, so the
+   tabs below never show until you scroll, and stretch the banner over
+   that same first screen. */
+function layout(win, panel, hero, stage) {
+  const scroller = findScroller(panel, win);
+  const view = scroller
+    ? scroller.getBoundingClientRect()
+    : { top: 0, left: 0 };
+  const viewH = scroller ? scroller.clientHeight : win.innerHeight;
+  const viewW = scroller ? scroller.clientWidth : win.innerWidth;
+  const scrollTop = scroller ? scroller.scrollTop : win.scrollY || 0;
+
+  const pr = panel.getBoundingClientRect();
+  const panelTop = pr.top - view.top + scrollTop;
+  px(panel, "minHeight", Math.max(0, viewH - panelTop));
+
+  if (hero) {
+    const sr = stage.getBoundingClientRect();
+    px(hero, "top", -(sr.top - view.top + scrollTop));
+    px(hero, "left", -(sr.left - view.left));
+    px(hero, "width", viewW);
+    px(hero, "height", viewH);
+  }
+}
+
+function applyVars(doc) {
+  const st = doc.documentElement.style;
+  const set = function (name, value) {
+    if (st.getPropertyValue(name) !== String(value)) st.setProperty(name, String(value));
+  };
+  set("--psh-scale", settings.scale / 100);
+  set("--psh-panel-scale", settings.panelScale / 100);
+  set("--psh-ach-scale", settings.achScale / 100);
+  set("--psh-art-size", settings.artSize);
+  set("--psh-art-x", settings.artX);
+  set("--psh-art-y", settings.artY);
+  set("--psh-art-opacity", settings.artOpacity);
+  set("--psh-art-blend", settings.artBlend);
+  set("--psh-art-blur", settings.artBlur);
+  set("--psh-art-dim", settings.artDim);
+  set("--psh-art-shade", settings.artShade);
+  set("--psh-art-fade", settings.artFade);
 }
 
 /* ------------------------------------------------------------------ */
@@ -608,6 +885,8 @@ function teardown(doc) {
   doc.documentElement.classList.remove("psh-on");
   const panel = doc.querySelector("[data-psh='panel']");
   if (panel) panel.hidden = true;
+  const hero = doc.querySelector("[data-psh='hero']");
+  if (hero) hero.hidden = true;
 }
 
 function tick() {
@@ -637,19 +916,38 @@ function tick() {
 
     ensureStyle(doc);
     doc.documentElement.classList.add("psh-on");
-    doc.documentElement.style.setProperty("--psh-scale", String(settings.scale / 100));
+    applyVars(doc);
 
-    const panel = ensurePanel(doc, findAnchor(row, win));
+    const anchor = findAnchor(row, win);
+    const panel = ensurePanel(doc, anchor);
+    const stage = anchor.parentElement;
+    let hero = null;
+    if (settings.showArt && stage) {
+      hero = ensureHero(doc, win, stage);
+    } else {
+      const old = doc.querySelector("[data-psh='hero']");
+      if (old) old.hidden = true;
+    }
+
     const appId = focusedAppId(row) || currentAppId || appIdFromImg(gameImgs(row)[0]);
     if (!appId) {
       panel.hidden = true;
+      if (hero) hero.hidden = true;
       return;
     }
     panel.hidden = false;
+    if (hero) {
+      hero.hidden = false;
+      if (hero.dataset.app !== String(appId)) {
+        hero.dataset.app = String(appId);
+        loadHero(appId, win, hero.firstElementChild);
+      }
+    }
     if (appId !== currentAppId) {
       currentAppId = appId;
       renderPanel(doc, win, panel, appId);
     }
+    layout(win, panel, hero, stage);
   } catch (e) {
     if (settings.debug) console.error("[HeroHome] tick failed", e);
   }
@@ -667,9 +965,21 @@ function stop() {
   if (boundDoc) {
     boundDoc.removeEventListener("vgp_onbuttondown", onGamepadButton, true);
     boundDoc.documentElement.classList.remove("psh-on");
-    boundDoc.documentElement.style.removeProperty("--psh-scale");
-    [].forEach.call(boundDoc.querySelectorAll("[data-psh='panel'], #psh-style"), function (n) {
-      n.remove();
+    const rootStyle = boundDoc.documentElement.style;
+    [].slice.call(rootStyle).forEach(function (name) {
+      if (name.indexOf("--psh-") === 0) rootStyle.removeProperty(name);
+    });
+    [].forEach.call(
+      boundDoc.querySelectorAll("[data-psh='panel'], [data-psh='hero'], #psh-style"),
+      function (n) {
+        n.remove();
+      }
+    );
+    [].forEach.call(boundDoc.querySelectorAll("[data-psh='stage']"), function (n) {
+      if (n.dataset.pshPos) {
+        n.style.position = "";
+        delete n.dataset.pshPos;
+      }
     });
     [].forEach.call(boundDoc.querySelectorAll("[data-psh]"), function (n) {
       n.removeAttribute("data-psh");
@@ -686,14 +996,15 @@ function stop() {
 function Settings() {
   const state = React.useState(settings);
   const s = state[0];
-  const set = function (patch) {
-    saveSettings(patch);
+  const set = function (patch, redraw) {
+    saveSettings(patch, redraw);
     state[1](Object.assign({}, settings));
   };
-  const toggle = function (key, label, description) {
-    return h(
-      DFL.PanelSectionRow,
-      null,
+  const row = function (child) {
+    return h(DFL.PanelSectionRow, null, child);
+  };
+  const toggle = function (key, label, description, redraw) {
+    return row(
       h(DFL.ToggleField, {
         label: label,
         description: description,
@@ -701,35 +1012,138 @@ function Settings() {
         onChange: function (v) {
           const patch = {};
           patch[key] = v;
-          set(patch);
+          set(patch, redraw);
         },
       })
     );
   };
-  return h(
-    DFL.PanelSection,
-    { title: "Home layout" },
-    toggle("enabled", "Use console-style Home"),
-    h(
-      DFL.PanelSectionRow,
-      null,
+  const slider = function (key, label, min, max, step, suffix, description) {
+    return row(
       h(DFL.SliderField, {
-        label: "Carousel size",
-        value: s.scale,
-        min: 35,
-        max: 100,
-        step: 5,
+        label: label,
+        description: description,
+        value: s[key],
+        min: min,
+        max: max,
+        step: step,
         showValue: true,
-        valueSuffix: "%",
+        valueSuffix: suffix,
         onChange: function (v) {
-          set({ scale: v });
+          const patch = {};
+          patch[key] = v;
+          set(patch, false);
         },
       })
+    );
+  };
+
+  const dropdown = function (key, label, options, redraw) {
+    if (!DFL.DropdownItem) return null;
+    return row(
+      h(DFL.DropdownItem, {
+        label: label,
+        rgOptions: options.map(function (m) {
+          return { data: m[0], label: m[1] };
+        }),
+        selectedOption: s[key],
+        onChange: function (opt) {
+          const patch = {};
+          patch[key] = opt.data;
+          set(patch, redraw);
+        },
+      })
+    );
+  };
+
+  const blend = DFL.DropdownItem
+    ? row(
+        h(DFL.DropdownItem, {
+          label: "Blend mode",
+          description: "How the art mixes with the theme's backdrop color.",
+          rgOptions: BLEND_MODES.map(function (m) {
+            return { data: m[0], label: m[1] };
+          }),
+          selectedOption: s.artBlend,
+          onChange: function (opt) {
+            set({ artBlend: opt.data }, false);
+          },
+        })
+      )
+    : null;
+
+  const reset = DFL.ButtonItem
+    ? row(
+        h(
+          DFL.ButtonItem,
+          {
+            layout: "below",
+            onClick: function () {
+              const patch = {};
+              ART_KEYS.forEach(function (k) {
+                patch[k] = DEFAULTS[k];
+              });
+              set(patch, false);
+            },
+          },
+          "Reset banner art"
+        )
+      )
+    : null;
+
+  return h(
+    React.Fragment,
+    null,
+    h(
+      DFL.PanelSection,
+      { title: "Home layout" },
+      toggle("enabled", "Use console-style Home", undefined, true),
+      slider("scale", "Carousel size", 35, 100, 5, "%"),
+      slider("panelScale", "Logo and info size", 60, 180, 5, "%"),
+      toggle("showLogo", "Show game logo", "Falls back to the game's name if no logo is found.", true),
+      toggle("xToPlay", "X for Quick Play", "Launches the focused game straight from Home.", true)
     ),
-    toggle("showLogo", "Show game logo", "Falls back to the game's name if no logo is found."),
-    toggle("showAchievements", "Show recent achievements"),
-    toggle("xToPlay", "Press X to play", "Launches the focused game straight from Home."),
-    toggle("debug", "Log to console", "For troubleshooting through the CEF debugger.")
+    h(
+      DFL.PanelSection,
+      { title: "Achievements" },
+      toggle("showAchievements", "Show achievements", undefined, true),
+      dropdown("achPosition", "Position", ACH_POSITIONS, true),
+      dropdown("achLayout", "Layout", ACH_LAYOUTS, true),
+      row(
+        h(DFL.SliderField, {
+          label: "Recent unlocks shown",
+          value: s.achCount,
+          min: 0,
+          max: 6,
+          step: 1,
+          showValue: true,
+          onChange: function (v) {
+            set({ achCount: v }, true);
+          },
+        })
+      ),
+      toggle("achProgress", "Show progress card", "The \"12 of 40\" summary with a progress bar.", true),
+      slider("achScale", "Size", 60, 180, 5, "%")
+    ),
+    h(
+      DFL.PanelSection,
+      { title: "Banner art" },
+      toggle("showArt", "Show banner art", undefined, false),
+      slider("artSize", "Size", 100, 250, 5, "%", "100% fills the screen."),
+      slider("artX", "Horizontal position", 0, 100, 1, "%"),
+      slider("artY", "Vertical position", 0, 100, 1, "%"),
+      slider("artOpacity", "Opacity", 0, 100, 5, "%"),
+      blend,
+      slider("artBlur", "Blur", 0, 60, 2, "px"),
+      slider("artDim", "Darken", 0, 90, 5, "%"),
+      slider("artShade", "Left shade", 0, 100, 5, "%", "Darkens the left side so the logo stays readable."),
+      slider("artFade", "Bottom fade", 0, 100, 5, "%"),
+      reset
+    ),
+    h(
+      DFL.PanelSection,
+      { title: "Troubleshooting" },
+      toggle("debug", "Log to console", "For troubleshooting through the CEF debugger.", false)
+    )
   );
 }
 

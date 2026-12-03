@@ -1,8 +1,8 @@
 # Hero Home
 
 A Decky plugin that gives Steam's Home screen a console-style layout: a compact
-carousel, and under it the focused game's logo, a Play button, achievement
-progress and the three most recently unlocked achievements.
+carousel over full-screen banner art, with the focused game's logo, X for Quick
+Play, achievement progress and your most recent unlocks.
 
 It pairs with the Clearwater CSS Loader theme and picks up its glass colors, but
 works without it.
@@ -18,21 +18,26 @@ Manual alternative: unzip so the files sit in `~/homebrew/plugins/HeroHome/`
 
 ## Options
 
-- Use console-style Home (master switch)
-- Carousel size
-- Show game logo
-- Show recent achievements
-- Press X to play
-- Log to console
+**Home layout**: master switch, carousel size, logo and info size, game logo,
+X for Quick Play.
+
+**Achievements**: on/off, position (under the logo, bottom right, right side,
+bottom center), layout (row of cards, stacked list, icons only), how many
+recent unlocks to show, progress card, size.
+
+**Banner art**: on/off, size, horizontal and vertical position, opacity, blend
+mode, blur, darken, left shade, bottom fade, reset.
+
+The panel always fills the rest of the first screen, so the What's New /
+Friends / Recommended tabs stay below the fold at any carousel size.
 
 ## Known limits
 
-- Not yet tested on a real device.
-- The Play button is clickable by touch or mouse. With a controller, use X
-  (or A to open the game's page as usual); the button itself cannot take
-  controller focus.
-- Non-Steam shortcuts show their name and Play, with no achievements.
-- Steam's own blurred background stays; the plugin does not replace it.
+- Launching is by X (Quick Play) or A to open the game's page as usual.
+- Non-Steam shortcuts show their name only: no logo art, banner or
+  achievements unless Steam has artwork for them.
+- Banner art uses each game's library hero image; games without one show the
+  theme backdrop.
 
 ## If nothing changes on Home
 
