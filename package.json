@@ -1,6 +1,6 @@
 {
   "name": "hero-home",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "Console-style Home layer for Steam's gamepad UI.",
   "type": "module",
   "license": "MIT"

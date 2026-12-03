@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.10.1";
+const VERSION = "0.10.2";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -132,6 +132,10 @@ let artGen = 0; // bumped whenever artwork is refreshed
 let artBust = 0; // cache-buster for Steam's local artwork URLs
 let wasAway = false;
 let lastLaunchAt = 0;
+let lastTickAt = 0;
+let boundWin = null;
+let resizeTimer = null;
+let needsReset = false;
 let holdTimer = null;
 let kickTimer = null;
 let hintTriedAt = 0;
@@ -241,10 +245,14 @@ function appIdFromImg(img) {
 /* Wide background art (Steam's own Home backdrop), as opposed to the
    carousel's capsule images. */
 function isBackdropImg(img) {
-  if (img.hasAttribute("data-psh-native")) return true;
   if (/hero/i.test(img.currentSrc || img.src || "")) return true;
   const win = img.ownerDocument.defaultView;
-  return !!win && img.getBoundingClientRect().width >= win.innerWidth * 0.5;
+  if (!win || win.innerWidth < 200) return false;
+  /* Capsules are upright or mildly wide; backdrops are very wide. */
+  if (img.naturalWidth > 0 && img.naturalHeight > 0 && img.naturalWidth / img.naturalHeight < 2.2) {
+    return false;
+  }
+  return img.getBoundingClientRect().width >= win.innerWidth * 0.5;
 }
 
 function appImgs(root) {
@@ -1370,9 +1378,14 @@ function ensureHero(doc, win, stage) {
 /* Steam's own backdrop image for this app, if it is on the page. */
 function nativeArtFor(doc, row, appId, hide) {
   let found = null;
-  nativeBackdrops(doc, row).forEach(function (img) {
+  const backdrops = nativeBackdrops(doc, row);
+  /* Tags are re-decided every time: an image that no longer counts as a
+     backdrop must not stay hidden. */
+  [].forEach.call(doc.querySelectorAll("img[data-psh-native]"), function (img) {
+    if (!hide || backdrops.indexOf(img) < 0) img.removeAttribute("data-psh-native");
+  });
+  backdrops.forEach(function (img) {
     if (hide) img.setAttribute("data-psh-native", "");
-    else img.removeAttribute("data-psh-native");
     if (!found && appIdFromImg(img) === appId && (img.currentSrc || img.src)) found = img;
   });
   return found;
@@ -1691,6 +1704,33 @@ function tick() {
       doc.addEventListener("focusin", kick, true);
       boundDoc = doc;
     }
+    if (boundWin !== win) {
+      if (boundWin) {
+        try {
+          boundWin.removeEventListener("resize", onResize);
+        } catch (e) {
+          /* window already gone */
+        }
+      }
+      win.addEventListener("resize", onResize);
+      boundWin = win;
+    }
+
+    /* Timers stop while the machine sleeps, so a long gap means we just
+       woke up. */
+    const now = Date.now();
+    if (lastTickAt && now - lastTickAt > 5000) needsReset = true;
+    lastTickAt = now;
+
+    /* A window that is still coming up reports no usable size. Wait. */
+    if (win.innerWidth < 200 || win.innerHeight < 200) {
+      needsReset = true;
+      return;
+    }
+    if (needsReset) {
+      needsReset = false;
+      resetLayout(doc, "screen changed or machine woke");
+    }
 
     const home = onHome(win);
     if (!settings.enabled || home === false) {
@@ -1699,7 +1739,7 @@ function tick() {
       return;
     }
 
-    const row = findRow(doc);
+    let row = findRow(doc);
     if (!row) {
       teardown(doc);
       return;
@@ -1714,8 +1754,15 @@ function tick() {
          changed there, so look it up again. */
       wasAway = false;
       refreshArtwork();
+      resetLayout(doc, "returned to Home");
     }
 
+    /* A reset just above clears the carousel's tag: find it again. */
+    if (!row.hasAttribute("data-psh")) row = findRow(doc);
+    if (!row) {
+      teardown(doc);
+      return;
+    }
     const anchor = findAnchor(row, win);
     const panel = ensurePanel(doc, anchor);
     if (panel.dataset.fx !== settings.artFx) panel.dataset.fx = settings.artFx;
@@ -1770,44 +1817,80 @@ function start() {
   tick();
 }
 
+/* Remove everything the plugin added to the page and every tag it
+   placed, leaving Steam's Home as it was. */
+function cleanDom(doc) {
+  doc.documentElement.classList.remove("psh-on", "psh-art-on");
+  [].forEach.call(doc.querySelectorAll("[data-psh-native]"), function (n) {
+    n.removeAttribute("data-psh-native");
+  });
+  [].forEach.call(doc.querySelectorAll("[data-psh-anchor]"), function (n) {
+    n.removeAttribute("data-psh-anchor");
+  });
+  [].forEach.call(
+    doc.querySelectorAll("[data-psh='panel'], [data-psh='hero'], [data-psh='hint']"),
+    function (n) {
+      n.remove();
+    }
+  );
+  [].forEach.call(doc.querySelectorAll("[data-psh='stage']"), function (n) {
+    if (n.dataset.pshPos) {
+      n.style.position = "";
+      delete n.dataset.pshPos;
+    }
+  });
+  [].forEach.call(doc.querySelectorAll("[data-psh]"), function (n) {
+    n.removeAttribute("data-psh");
+  });
+}
+
+/* Start the Home layout over from a clean page. Used after the screen
+   changes size, after the machine wakes, and on returning to Home:
+   moments when what the plugin worked out earlier may no longer fit. */
+function resetLayout(doc, why) {
+  log("layout reset:", why);
+  heroToken += 1;
+  currentAppId = null;
+  hintTriedAt = 0;
+  cleanDom(doc);
+}
+
+function onResize() {
+  if (resizeTimer) window.clearTimeout(resizeTimer);
+  resizeTimer = window.setTimeout(function () {
+    resizeTimer = null;
+    needsReset = true;
+    tick();
+  }, 400);
+}
+
 function stop() {
   if (timer) window.clearInterval(timer);
   timer = null;
   if (kickTimer) window.clearTimeout(kickTimer);
   kickTimer = null;
+  if (resizeTimer) window.clearTimeout(resizeTimer);
+  resizeTimer = null;
   heroToken += 1; // cancels any banner change still waiting
+  if (boundWin) {
+    try {
+      boundWin.removeEventListener("resize", onResize);
+    } catch (e) {
+      /* window already gone */
+    }
+  }
+  boundWin = null;
   if (boundDoc) {
     boundDoc.removeEventListener("vgp_onbuttondown", onGamepadButton, true);
     boundDoc.removeEventListener("vgp_onok", onOk, true);
     boundDoc.removeEventListener("focusin", kick, true);
-    boundDoc.documentElement.classList.remove("psh-on", "psh-art-on");
-    [].forEach.call(boundDoc.querySelectorAll("[data-psh-native]"), function (n) {
-      n.removeAttribute("data-psh-native");
-    });
-    [].forEach.call(boundDoc.querySelectorAll("[data-psh-anchor]"), function (n) {
-      n.removeAttribute("data-psh-anchor");
-    });
+    cleanDom(boundDoc);
     const rootStyle = boundDoc.documentElement.style;
     [].slice.call(rootStyle).forEach(function (name) {
       if (name.indexOf("--psh-") === 0) rootStyle.removeProperty(name);
     });
-    [].forEach.call(
-      boundDoc.querySelectorAll(
-        "[data-psh='panel'], [data-psh='hero'], [data-psh='hint'], #psh-style"
-      ),
-      function (n) {
-        n.remove();
-      }
-    );
-    [].forEach.call(boundDoc.querySelectorAll("[data-psh='stage']"), function (n) {
-      if (n.dataset.pshPos) {
-        n.style.position = "";
-        delete n.dataset.pshPos;
-      }
-    });
-    [].forEach.call(boundDoc.querySelectorAll("[data-psh]"), function (n) {
-      n.removeAttribute("data-psh");
-    });
+    const style = boundDoc.getElementById("psh-style");
+    if (style) style.remove();
   }
   boundDoc = null;
   currentAppId = null;
@@ -2105,6 +2188,23 @@ function Settings() {
     h(
       DFL.PanelSection,
       { title: "Troubleshooting" },
+      DFL.ButtonItem
+        ? row(
+            h(
+              DFL.ButtonItem,
+              {
+                layout: "below",
+                description: "Rebuilds the Home layout if it ever ends up in the wrong place.",
+                onClick: function () {
+                  needsReset = true;
+                  refreshArtwork();
+                  tick();
+                },
+              },
+              "Reset Home layout"
+            )
+          )
+        : null,
       toggle("debug", "Log to console", "For troubleshooting through the CEF debugger.", false)
     )
   );
