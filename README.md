@@ -33,7 +33,8 @@ X for Quick Play, Quick Play hint in Steam's footer.
 bottom center), layout (row of cards, stacked list, icons only), how many
 recent unlocks to show, progress card, size.
 
-**Banner art**: on/off, size, horizontal and vertical position, opacity, blend
+**Banner art**: on/off, transition style, transition length, delay before
+switching, logo fade, size, horizontal and vertical position, opacity, blend
 mode, blur, darken, left shade, top fade, bottom fade, side fade, rounded vignette, vignette
 softness, reset. Size 100% shows
 the banner's full width; from there the vertical position slides it up or down.

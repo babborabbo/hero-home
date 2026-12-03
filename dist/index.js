@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -54,6 +54,10 @@ const DEFAULTS = {
   artFadeSides: 0, // left and right fade, percent of the banner's width
   artRound: 0, // rounded vignette: 0 = off, 100 = full oval
   artSoft: 60, // how gradual the rounded vignette's edge is
+  artFx: "crossfade", // crossfade | dip | zoom | slide | none
+  artDur: 450, // transition length, ms
+  artDelay: 100, // wait this long on a game before switching, ms
+  logoFade: true, // fade the logo in with the banner
   settingsVersion: 2,
   debug: false,
 };
@@ -62,6 +66,7 @@ const ART_KEYS = [
   "showArt", "artSize", "artX", "artY", "artOpacity",
   "artBlend", "artBlur", "artDim", "artShade", "artFadeTop", "artFade",
   "artFadeSides", "artRound", "artSoft",
+  "artFx", "artDur", "artDelay",
 ];
 const LOGO_POSITIONS = [
   ["flow", "Bottom left (above achievements)"],
@@ -82,6 +87,13 @@ const ACH_LAYOUTS = [
   ["row", "Cards in a row"],
   ["column", "Stacked list"],
   ["icons", "Icons only"],
+];
+const ART_FX = [
+  ["crossfade", "Crossfade"],
+  ["dip", "Fade through backdrop"],
+  ["zoom", "Zoom in"],
+  ["slide", "Slide"],
+  ["none", "Instant"],
 ];
 const BLEND_MODES = [
   ["normal", "Normal"],
@@ -109,6 +121,8 @@ const heroCache = new Map(); // appId -> { at, url }
 const detailsCache = new Map(); // appId -> { at, assets }
 const logoPending = new Map(); // appId -> Promise
 let heroToken = 0;
+let artTimer = null;
+let kickTimer = null;
 let hintTriedAt = 0;
 
 /* ------------------------------------------------------------------ */
@@ -486,39 +500,85 @@ function prefetchLogos(row, win) {
   });
 }
 
-function showArt(art, url, w, h) {
-  const value = url ? 'url("' + url.replace(/"/g, "%22") + '")' : "none";
-  if (art.style.backgroundImage !== value) art.style.backgroundImage = value;
-  if (w > 0 && h > 0) art.style.aspectRatio = w + " / " + h;
-  if (url) art.removeAttribute("data-empty");
-  else art.setAttribute("data-empty", "");
+/* The banner has two stacked layers. A new image goes on the idle one,
+   which then fades in while the other fades out. */
+function switchArt(hero, url, w, h) {
+  const layers = hero.querySelectorAll(".psh-art");
+  if (layers.length < 2) return;
+  const cur = hero.querySelector(".psh-art[data-on]");
+  if (cur && cur.dataset.url === url) {
+    if (w > 0 && h > 0) cur.style.aspectRatio = w + " / " + h;
+    return;
+  }
+  if (!url) {
+    if (cur) cur.removeAttribute("data-on");
+    return;
+  }
+  const next = cur === layers[0] ? layers[1] : layers[0];
+  next.dataset.url = url;
+  next.style.backgroundImage = 'url("' + url.replace(/"/g, "%22") + '")';
+  if (w > 0 && h > 0) next.style.aspectRatio = w + " / " + h;
+  void next.offsetWidth; // start the transition from the idle state
+  next.setAttribute("data-on", "");
+  if (cur) cur.removeAttribute("data-on");
+}
+
+/* Decode the image first, so the fade never starts on a blank layer. */
+function present(hero, win, url, token) {
+  if (!url) {
+    if (token === heroToken) switchArt(hero, "", 0, 0);
+    return;
+  }
+  const im = new win.Image();
+  const go = function () {
+    if (token === heroToken) switchArt(hero, url, im.naturalWidth, im.naturalHeight);
+  };
+  im.onload = function () {
+    if (typeof im.decode === "function") im.decode().then(go, go);
+    else go();
+  };
+  im.onerror = function () {
+    if (token === heroToken) switchArt(hero, "", 0, 0);
+  };
+  im.src = url;
 }
 
 /* Fallback when Steam's own backdrop is not on the page: walk the
    candidate URLs until one loads. */
-function loadHero(appId, win, art) {
-  const token = ++heroToken;
+function loadHero(appId, win, hero, token) {
   const hit = cached(heroCache, appId);
-  if (hit) return showArt(art, hit.url, hit.w, hit.h);
+  if (hit) return present(hero, win, hit.url, token);
   const urls = artCandidates(appId, win, "hero");
   let i = 0;
   const probe = new win.Image();
   probe.onload = function () {
-    const w = probe.naturalWidth;
-    const h = probe.naturalHeight;
-    heroCache.set(appId, { at: Date.now(), url: urls[i], w: w, h: h });
+    heroCache.set(appId, { at: Date.now(), url: urls[i] });
     log("banner", appId, urls[i]);
-    if (token === heroToken) showArt(art, urls[i], w, h);
+    present(hero, win, urls[i], token);
   };
   probe.onerror = function () {
     i += 1;
     if (i < urls.length) probe.src = urls[i];
     else {
       heroCache.set(appId, { at: Date.now(), url: "" });
-      if (token === heroToken) showArt(art, "");
+      present(hero, win, "", token);
     }
   };
   if (urls.length) probe.src = urls[0];
+  else present(hero, win, "", token);
+}
+
+/* Schedule a banner change. Waiting a moment first means scrolling
+   quickly past several games does not start a fade for each one. */
+function queueArt(hero, win, appId, nativeSrc) {
+  const token = ++heroToken;
+  if (artTimer) win.clearTimeout(artTimer);
+  artTimer = win.setTimeout(function () {
+    artTimer = null;
+    if (token !== heroToken || !hero.isConnected) return;
+    if (nativeSrc) present(hero, win, nativeSrc, token);
+    else loadHero(appId, win, hero, token);
+  }, Math.max(0, settings.artDelay));
 }
 
 function getAchievements(appId) {
@@ -642,7 +702,7 @@ html.psh-on.psh-art-on img[data-psh-native] {
   transform: translate(calc(var(--x) * -1%), calc(var(--y) * -1%));
   background-repeat: no-repeat;
   background-size: 100% 100%;
-  opacity: calc(var(--psh-art-opacity, 85) / 100);
+  opacity: 0;
   mix-blend-mode: var(--psh-art-blend, normal);
   filter: blur(calc(var(--psh-art-blur, 0) * 1px));
   /* Built by the plugin from the fade and vignette settings: several
@@ -655,11 +715,57 @@ html.psh-on.psh-art-on img[data-psh-native] {
   mask-repeat: no-repeat;
   -webkit-mask-composite: source-in;
   mask-composite: intersect;
-  transition: opacity 280ms ease-out;
+  transition: opacity var(--psh-art-dur, 450ms) ease-in-out,
+    scale var(--psh-art-dur, 450ms) ease-out,
+    translate var(--psh-art-dur, 450ms) ease-out;
 }
 
-.psh-art[data-empty] {
-  opacity: 0;
+.psh-art[data-on] {
+  opacity: calc(var(--psh-art-opacity, 85) / 100);
+}
+
+/* Fade through backdrop: old banner out first, then the new one in */
+[data-psh="hero"][data-fx="dip"] .psh-art {
+  transition-duration: calc(var(--psh-art-dur, 450ms) / 2);
+}
+
+[data-psh="hero"][data-fx="dip"] .psh-art[data-on] {
+  transition-delay: calc(var(--psh-art-dur, 450ms) / 2);
+}
+
+/* Zoom in: the new banner settles from slightly enlarged */
+[data-psh="hero"][data-fx="zoom"] .psh-art {
+  scale: 1.07;
+}
+
+[data-psh="hero"][data-fx="zoom"] .psh-art[data-on] {
+  scale: 1;
+}
+
+/* Slide: the new banner drifts in from the right */
+[data-psh="hero"][data-fx="slide"] .psh-art {
+  translate: 2.5vw 0;
+}
+
+[data-psh="hero"][data-fx="slide"] .psh-art[data-on] {
+  translate: 0 0;
+}
+
+[data-psh="hero"][data-fx="none"] .psh-art {
+  transition: none;
+}
+
+@keyframes psh-logo-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.psh-head > * {
+  animation: psh-logo-in var(--psh-logo-dur, 0ms) ease-out both;
 }
 
 .psh-shade {
@@ -905,7 +1011,13 @@ html.psh-on.psh-art-on img[data-psh-native] {
 
 @media (prefers-reduced-motion: reduce) {
   .psh-art {
-    transition: none;
+    transition: none !important;
+    scale: 1 !important;
+    translate: 0 0 !important;
+  }
+
+  .psh-head > * {
+    animation: none;
   }
 }
 `;
@@ -1065,9 +1177,8 @@ function ensureHero(doc, win, stage) {
     hero = el(doc, "div");
     hero.setAttribute("data-psh", "hero");
     hero.setAttribute("aria-hidden", "true");
-    const art = el(doc, "div", "psh-art");
-    art.setAttribute("data-empty", "");
-    hero.appendChild(art);
+    hero.appendChild(el(doc, "div", "psh-art"));
+    hero.appendChild(el(doc, "div", "psh-art"));
     hero.appendChild(el(doc, "div", "psh-shade"));
     stage.prepend(hero);
     heroToken += 1;
@@ -1302,6 +1413,8 @@ function applyVars(doc) {
   set("--psh-art-dim", settings.artDim);
   set("--psh-art-shade", settings.artShade);
   set("--psh-art-mask", buildMask());
+  set("--psh-art-dur", settings.artDur + "ms");
+  set("--psh-logo-dur", (settings.logoFade ? Math.min(settings.artDur, 600) : 0) + "ms");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1336,6 +1449,15 @@ function teardown(doc) {
   removeHint(doc);
 }
 
+/* Focus moved: update now, without waiting for the next timer tick. */
+function kick() {
+  if (kickTimer) return;
+  kickTimer = window.setTimeout(function () {
+    kickTimer = null;
+    tick();
+  }, 30);
+}
+
 function tick() {
   let win;
   try {
@@ -1344,8 +1466,12 @@ function tick() {
     const doc = win.document;
 
     if (boundDoc !== doc) {
-      if (boundDoc) boundDoc.removeEventListener("vgp_onbuttondown", onGamepadButton, true);
+      if (boundDoc) {
+        boundDoc.removeEventListener("vgp_onbuttondown", onGamepadButton, true);
+        boundDoc.removeEventListener("focusin", kick, true);
+      }
       doc.addEventListener("vgp_onbuttondown", onGamepadButton, true);
+      doc.addEventListener("focusin", kick, true);
       boundDoc = doc;
     }
 
@@ -1395,16 +1521,11 @@ function tick() {
     const nativeSrc = nativeImg ? nativeImg.currentSrc || nativeImg.src : "";
     if (hero) {
       hero.hidden = false;
-      const art = hero.firstElementChild;
-      const key = appId + "|" + nativeSrc + "|" + (nativeImg ? nativeImg.naturalWidth : 0);
+      if (hero.dataset.fx !== settings.artFx) hero.dataset.fx = settings.artFx;
+      const key = appId + "|" + nativeSrc;
       if (hero.dataset.key !== key) {
         hero.dataset.key = key;
-        if (nativeSrc) {
-          heroToken += 1;
-          showArt(art, nativeSrc, nativeImg.naturalWidth, nativeImg.naturalHeight);
-        } else {
-          loadHero(appId, win, art);
-        }
+        queueArt(hero, win, appId, nativeSrc);
       }
     }
     if (appId !== currentAppId) {
@@ -1426,8 +1547,12 @@ function start() {
 function stop() {
   if (timer) window.clearInterval(timer);
   timer = null;
+  if (kickTimer) window.clearTimeout(kickTimer);
+  kickTimer = null;
+  heroToken += 1; // cancels any banner change still waiting
   if (boundDoc) {
     boundDoc.removeEventListener("vgp_onbuttondown", onGamepadButton, true);
+    boundDoc.removeEventListener("focusin", kick, true);
     boundDoc.documentElement.classList.remove("psh-on", "psh-art-on");
     [].forEach.call(boundDoc.querySelectorAll("[data-psh-native]"), function (n) {
       n.removeAttribute("data-psh-native");
@@ -1713,6 +1838,10 @@ function Settings() {
       DFL.PanelSection,
       { title: "Banner art" },
       toggle("showArt", "Show banner art", undefined, false),
+      dropdown("artFx", "Transition", ART_FX, false),
+      slider("artDur", "Transition length", 0, 2000, 50, " ms"),
+      slider("artDelay", "Delay before switching", 0, 600, 50, " ms", "Higher values skip the banners of games you scroll straight past."),
+      toggle("logoFade", "Fade the logo in", undefined, false),
       slider("artSize", "Size", 100, 300, 5, "%", "100% shows the banner's full width. Larger sizes crop the sides."),
       slider("artX", "Horizontal position", 0, 100, 1, "%"),
       slider("artY", "Vertical position", 0, 100, 1, "%"),
