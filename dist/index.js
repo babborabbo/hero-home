@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.11.0";
+const VERSION = "0.12.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -37,6 +37,11 @@ const DEFAULTS = {
   stayHome: true, // return to Home if launching opens the game's page
   bigArt: "auto", // auto | on | off: work on top of Steam's Big Art Mode
   bigArtBottom: 45, // percent of screen height kept clear for Big Art's carousel
+  bigArtX: 50, // focal point of Steam's Big Art, percent from left
+  bigArtY: 50, // focal point, percent from top
+  bigArtZoom: 100, // percent
+  bigArtDX: 0, // shift, percent of screen width
+  bigArtDY: 0, // shift, percent of screen height
   showHint: true, // button hint in Steam's footer
   achPosition: "below", // below | bottom-right | right | bottom-center
   achLayout: "row", // row | column | icons
@@ -85,6 +90,7 @@ const BIG_ART_MODES = [
   ["on", "On: use Steam's Big Art"],
   ["off", "Off: use the plugin's banner"],
 ];
+const BIG_ART_KEYS = ["bigArtX", "bigArtY", "bigArtZoom", "bigArtDX", "bigArtDY"];
 const LAUNCH_MODES = [
   ["x", "X launches, A opens details"],
   ["a", "A launches, X opens details"],
@@ -144,6 +150,7 @@ let boundWin = null;
 let resizeTimer = null;
 let needsReset = false;
 let bigArtProbe = { at: 0, value: null };
+let bigArtScanAt = 0;
 let holdTimer = null;
 let kickTimer = null;
 let hintTriedAt = 0;
@@ -1005,6 +1012,18 @@ html.psh-on.psh-art-on img[data-psh-native] {
   pointer-events: none;
 }
 
+/* Steam's own Big Art image, repositioned by the Big Art settings.
+   Focus picks which part of the picture stays in view when it is
+   cropped or zoomed; shift slides the whole picture. */
+html.psh-native [data-psh-bigart] {
+  object-fit: cover !important;
+  object-position: calc(var(--psh-ba-x, 50) * 1%) calc(var(--psh-ba-y, 50) * 1%) !important;
+  background-position: calc(var(--psh-ba-x, 50) * 1%) calc(var(--psh-ba-y, 50) * 1%) !important;
+  transform-origin: calc(var(--psh-ba-x, 50) * 1%) calc(var(--psh-ba-y, 50) * 1%) !important;
+  scale: calc(var(--psh-ba-zoom, 100) / 100) !important;
+  translate: calc(var(--psh-ba-dx, 0) * 1vw) calc(var(--psh-ba-dy, 0) * 1vh) !important;
+}
+
 [data-psh="panel"][hidden] {
   display: none;
 }
@@ -1460,6 +1479,43 @@ function nativeArtFor(doc, row, appId, hide) {
   return found;
 }
 
+/* Tag whatever Steam is using as the Big Art picture so the settings
+   can move it: wide game images outside the carousel, or elements that
+   carry the game art as a background. */
+function tagBigArt(doc, row, win) {
+  const wide = function (node) {
+    const r = node.getBoundingClientRect();
+    return r.width >= win.innerWidth * 0.5 && r.height >= win.innerHeight * 0.3;
+  };
+  const found = nativeBackdrops(doc, row).filter(wide);
+  if (Date.now() - bigArtScanAt > 1500) {
+    bigArtScanAt = Date.now();
+    [].forEach.call(doc.querySelectorAll("[style*='background-image']"), function (node) {
+      if (node.closest("[data-psh]") || row.contains(node)) return;
+      if (ASSET_RE.test(node.style.backgroundImage || "") && wide(node)) {
+        node.setAttribute("data-psh-bigart", "");
+      }
+    });
+  }
+  found.forEach(function (img) {
+    if (!img.hasAttribute("data-psh-bigart")) {
+      img.setAttribute("data-psh-bigart", "");
+      log("Big Art image found", img);
+    }
+  });
+  [].forEach.call(doc.querySelectorAll("[data-psh-bigart]"), function (node) {
+    if (!node.isConnected || (node.tagName === "IMG" && found.indexOf(node) < 0)) {
+      node.removeAttribute("data-psh-bigart");
+    }
+  });
+}
+
+function untagBigArt(doc) {
+  [].forEach.call(doc.querySelectorAll("[data-psh-bigart]"), function (n) {
+    n.removeAttribute("data-psh-bigart");
+  });
+}
+
 /* ------------------------------------------------------------------ */
 /* Footer hint: "X  Quick Play" beside Steam's own control hints        */
 /* ------------------------------------------------------------------ */
@@ -1664,6 +1720,11 @@ function applyVars(doc, native) {
   };
   set("--psh-scale", settings.scale / 100);
   set("--psh-bottom", native ? settings.bigArtBottom + "vh" : "10vh");
+  set("--psh-ba-x", settings.bigArtX);
+  set("--psh-ba-y", settings.bigArtY);
+  set("--psh-ba-zoom", settings.bigArtZoom);
+  set("--psh-ba-dx", settings.bigArtDX);
+  set("--psh-ba-dy", settings.bigArtDY);
   set("--psh-panel-scale", settings.panelScale / 100);
   set("--psh-ach-scale", settings.achScale / 100);
   set("--psh-logo-scale", settings.logoScale / 100);
@@ -1837,6 +1898,8 @@ function tick() {
     }
     /* In Big Art Mode Steam owns the art and the carousel: the plugin
        adds no banner, hides nothing and leaves the page's layout alone. */
+    if (native) tagBigArt(doc, row, win);
+    else untagBigArt(doc);
     const anchor = native ? null : findAnchor(row, win);
     const panel = ensurePanel(doc, anchor, native);
     if (panel.dataset.fx !== settings.artFx) panel.dataset.fx = settings.artFx;
@@ -1909,6 +1972,7 @@ function cleanDom(doc) {
   [].forEach.call(doc.querySelectorAll("[data-psh-anchor]"), function (n) {
     n.removeAttribute("data-psh-anchor");
   });
+  untagBigArt(doc);
   [].forEach.call(
     doc.querySelectorAll("[data-psh='panel'], [data-psh='hero'], [data-psh='hint']"),
     function (n) {
@@ -2211,7 +2275,30 @@ function Settings() {
             : "With Big Art on, Steam draws the art and carousel; carousel size and banner settings are not used."
         )
       ),
-      slider("bigArtBottom", "Space kept for the carousel", 0, 70, 1, "%", "How far up from the bottom the logo and achievements stay in Big Art Mode.")
+      slider("bigArtBottom", "Space kept for the carousel", 0, 70, 1, "%", "How far up from the bottom the logo and achievements stay in Big Art Mode."),
+      slider("bigArtX", "Art focus: horizontal", 0, 100, 1, "%", "Which part of the picture stays in view when it is cropped or zoomed."),
+      slider("bigArtY", "Art focus: vertical", 0, 100, 1, "%"),
+      slider("bigArtZoom", "Art zoom", 100, 250, 5, "%"),
+      slider("bigArtDX", "Art shift: horizontal", -50, 50, 1, "%", "Slides the whole picture. Large shifts can expose its edge."),
+      slider("bigArtDY", "Art shift: vertical", -50, 50, 1, "%"),
+      DFL.ButtonItem
+        ? row(
+            h(
+              DFL.ButtonItem,
+              {
+                layout: "below",
+                onClick: function () {
+                  const patch = {};
+                  BIG_ART_KEYS.forEach(function (k) {
+                    patch[k] = DEFAULTS[k];
+                  });
+                  set(patch, false);
+                },
+              },
+              "Reset Big Art position"
+            )
+          )
+        : null
     ),
     h(
       DFL.PanelSection,

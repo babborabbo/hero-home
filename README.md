@@ -28,7 +28,8 @@ Steam's own Big Art Mode (Settings > Home) is supported. When it is on, Steam
 draws the full-screen art and the carousel, and the plugin only floats the
 logo and achievements over it and keeps quick launch. Set **Work with Big Art
 Mode** to Auto-detect, On or Off. Carousel size and the banner settings apply
-only when it is off.
+only when it is off. Steam's Big Art picture itself can be moved with the art
+focus, zoom and shift sliders in the same section.
 
 ## Options
 
