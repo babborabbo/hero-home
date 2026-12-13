@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.12.0";
+const VERSION = "0.12.1";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -1024,6 +1024,14 @@ html.psh-native [data-psh-bigart] {
   translate: calc(var(--psh-ba-dx, 0) * 1vw) calc(var(--psh-ba-dy, 0) * 1vh) !important;
 }
 
+/* Zoomed out: show the picture uncropped and scale from there, so
+   lower values reveal the parts Steam normally crops away. --psh-ba-fit
+   is how much larger Steam's cropped size is than the uncropped one. */
+html.psh-native.psh-ba-out img[data-psh-bigart] {
+  object-fit: contain !important;
+  scale: calc(var(--psh-ba-fit, 1) * var(--psh-ba-zoom, 100) / 100) !important;
+}
+
 [data-psh="panel"][hidden] {
   display: none;
 }
@@ -1498,6 +1506,16 @@ function tagBigArt(doc, row, win) {
     });
   }
   found.forEach(function (img) {
+    const bw = img.offsetWidth;
+    const bh = img.offsetHeight;
+    if (bw > 0 && bh > 0 && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const fx = bw / img.naturalWidth;
+      const fy = bh / img.naturalHeight;
+      const fit = (Math.max(fx, fy) / Math.min(fx, fy)).toFixed(4);
+      if (img.style.getPropertyValue("--psh-ba-fit") !== fit) {
+        img.style.setProperty("--psh-ba-fit", fit);
+      }
+    }
     if (!img.hasAttribute("data-psh-bigart")) {
       img.setAttribute("data-psh-bigart", "");
       log("Big Art image found", img);
@@ -1512,6 +1530,7 @@ function tagBigArt(doc, row, win) {
 
 function untagBigArt(doc) {
   [].forEach.call(doc.querySelectorAll("[data-psh-bigart]"), function (n) {
+    n.style.removeProperty("--psh-ba-fit");
     n.removeAttribute("data-psh-bigart");
   });
 }
@@ -1800,7 +1819,7 @@ function onOk(ev) {
 
 function teardown(doc) {
   if (!doc) return;
-  doc.documentElement.classList.remove("psh-on", "psh-art-on", "psh-native");
+  doc.documentElement.classList.remove("psh-on", "psh-art-on", "psh-native", "psh-ba-out");
   const panel = doc.querySelector("[data-psh='panel']");
   if (panel) panel.hidden = true;
   const hero = doc.querySelector("[data-psh='hero']");
@@ -1880,6 +1899,7 @@ function tick() {
     const native = bigArtActive();
     doc.documentElement.classList.add("psh-on");
     doc.documentElement.classList.toggle("psh-native", native);
+    doc.documentElement.classList.toggle("psh-ba-out", native && settings.bigArtZoom < 100);
     applyVars(doc, native);
 
     if (wasAway) {
@@ -1965,7 +1985,7 @@ function start() {
 /* Remove everything the plugin added to the page and every tag it
    placed, leaving Steam's Home as it was. */
 function cleanDom(doc) {
-  doc.documentElement.classList.remove("psh-on", "psh-art-on", "psh-native");
+  doc.documentElement.classList.remove("psh-on", "psh-art-on", "psh-native", "psh-ba-out");
   [].forEach.call(doc.querySelectorAll("[data-psh-native]"), function (n) {
     n.removeAttribute("data-psh-native");
   });
@@ -2278,7 +2298,7 @@ function Settings() {
       slider("bigArtBottom", "Space kept for the carousel", 0, 70, 1, "%", "How far up from the bottom the logo and achievements stay in Big Art Mode."),
       slider("bigArtX", "Art focus: horizontal", 0, 100, 1, "%", "Which part of the picture stays in view when it is cropped or zoomed."),
       slider("bigArtY", "Art focus: vertical", 0, 100, 1, "%"),
-      slider("bigArtZoom", "Art zoom", 100, 250, 5, "%"),
+      slider("bigArtZoom", "Art zoom", 30, 250, 5, "%", "Below 100% shows more of the picture; the area around it shows Steam's background."),
       slider("bigArtDX", "Art shift: horizontal", -50, 50, 1, "%", "Slides the whole picture. Large shifts can expose its edge."),
       slider("bigArtDY", "Art shift: vertical", -50, 50, 1, "%"),
       DFL.ButtonItem
