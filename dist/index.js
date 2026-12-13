@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.14.0";
+const VERSION = "0.14.1";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -300,7 +300,7 @@ function onHome(win) {
   const path = currentPath(win);
   if (!path) return null;
   if (/\/library\/home/.test(path)) return true;
-  if (/\/(library|steamweb|settings|store|media|downloads|friends|zoo)/.test(path)) {
+  if (/\/(library|steamweb|settings|store|media|downloads|friends|zoo|apprunning|app\/|search|controller|externalweb)/.test(path)) {
     return false;
   }
   return null;
@@ -345,18 +345,35 @@ function nativeBackdrops(doc, row) {
   });
 }
 
+/* A game row is a strip, never most of the screen. This keeps the
+   plugin from ever treating a whole page as the carousel. */
+function rowOk(node, win) {
+  return (
+    !!node &&
+    node.isConnected &&
+    node.offsetWidth > 0 &&
+    node.offsetHeight > 0 &&
+    node.offsetHeight <= win.innerHeight * 0.85
+  );
+}
+
 /* The carousel is the closest ancestor of the first game image that
    holds at least three game images. */
 function findRow(doc) {
+  const win = doc.defaultView;
   const tagged = doc.querySelector("[data-psh='row']");
-  if (tagged && tagged.isConnected && gameImgs(tagged).length >= 2) return tagged;
-  if (tagged) tagged.removeAttribute("data-psh");
+  if (tagged && rowOk(tagged, win) && gameImgs(tagged).length >= 2) return tagged;
+  if (tagged) {
+    tagged.removeAttribute("data-psh");
+    log("carousel tag dropped: element no longer looks like a game row");
+  }
 
   const imgs = gameImgs(doc.body);
   if (!imgs.length) return null;
   let el = imgs[0].parentElement;
   while (el && el !== doc.body) {
     if (gameImgs(el).length >= 3) {
+      if (!rowOk(el, win)) return null;
       el.setAttribute("data-psh", "row");
       log("carousel found", el);
       return el;
@@ -1930,6 +1947,13 @@ function teardown(doc) {
   const hero = doc.querySelector("[data-psh='hero']");
   if (hero) hero.hidden = true;
   removeHint(doc);
+  /* Drop the tags that carry styling, so nothing the plugin does can
+     stick to an element Steam reuses for another page. */
+  doc.documentElement.classList.remove("psh-ba-out");
+  [].forEach.call(doc.querySelectorAll("[data-psh='row']"), function (n) {
+    n.removeAttribute("data-psh");
+  });
+  untagBigArt(doc);
 }
 
 /* Focus moved: update now, without waiting for the next timer tick. */
