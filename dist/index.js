@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.10.2";
+const VERSION = "0.11.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -35,6 +35,8 @@ const DEFAULTS = {
   showAchievements: true,
   launchBtn: "x", // x = X launches | a = A launches, X opens details | off
   stayHome: true, // return to Home if launching opens the game's page
+  bigArt: "auto", // auto | on | off: work on top of Steam's Big Art Mode
+  bigArtBottom: 45, // percent of screen height kept clear for Big Art's carousel
   showHint: true, // button hint in Steam's footer
   achPosition: "below", // below | bottom-right | right | bottom-center
   achLayout: "row", // row | column | icons
@@ -77,6 +79,11 @@ const LOGO_POSITIONS = [
   ["bottom-center", "Bottom center"],
   ["right", "Right, centered"],
   ["bottom-right", "Bottom right"],
+];
+const BIG_ART_MODES = [
+  ["auto", "Auto-detect"],
+  ["on", "On: use Steam's Big Art"],
+  ["off", "Off: use the plugin's banner"],
 ];
 const LAUNCH_MODES = [
   ["x", "X launches, A opens details"],
@@ -136,6 +143,7 @@ let lastTickAt = 0;
 let boundWin = null;
 let resizeTimer = null;
 let needsReset = false;
+let bigArtProbe = { at: 0, value: null };
 let holdTimer = null;
 let kickTimer = null;
 let hintTriedAt = 0;
@@ -209,6 +217,51 @@ function getWindow() {
 }
 
 /* true = on Home, false = elsewhere, null = could not tell */
+/* Looks through Steam's settings for the Big Art Mode switch.
+   Returns true / false, or null when it cannot be found. */
+function probeBigArt() {
+  if (Date.now() - bigArtProbe.at < 2000) return bigArtProbe.value;
+  let value = null;
+  const seen = [];
+  const scan = function (obj, depth) {
+    if (!obj || typeof obj !== "object" || value !== null) return;
+    if (seen.length > 400 || seen.indexOf(obj) >= 0) return;
+    seen.push(obj);
+    let keys;
+    try {
+      keys = Object.keys(obj);
+    } catch (e) {
+      return;
+    }
+    if (keys.length > 500) return;
+    keys.forEach(function (k) {
+      if (value !== null) return;
+      let v;
+      try {
+        v = obj[k];
+      } catch (e) {
+        return;
+      }
+      if (/big_?art/i.test(k) && (typeof v === "boolean" || v === 0 || v === 1)) value = !!v;
+      else if (depth > 0 && v && typeof v === "object") scan(v, depth - 1);
+    });
+  };
+  try {
+    scan(window.settingsStore, 3);
+  } catch (e) {
+    /* leave as unknown */
+  }
+  if (value !== bigArtProbe.value) log("Big Art Mode detected as", value);
+  bigArtProbe = { at: Date.now(), value: value };
+  return value;
+}
+
+function bigArtActive() {
+  if (settings.bigArt === "on") return true;
+  if (settings.bigArt === "off") return false;
+  return probeBigArt() === true;
+}
+
 function currentPath(win) {
   let path = null;
   try {
@@ -743,7 +796,7 @@ function openDetails(appId) {
 /* ------------------------------------------------------------------ */
 
 const CSS = `
-html.psh-on [data-psh="row"] {
+html.psh-on:not(.psh-native) [data-psh="row"] {
   zoom: var(--psh-scale, 0.55);
 }
 
@@ -903,7 +956,7 @@ html.psh-on.psh-art-on img[data-psh-native] {
   position: absolute;
   left: 2.8vw;
   right: 2.8vw;
-  bottom: 10vh;
+  bottom: var(--psh-bottom, 10vh);
 }
 
 .psh-card img {
@@ -933,13 +986,23 @@ html.psh-on.psh-art-on img[data-psh-native] {
   /* min-height is set by the plugin so the panel always ends at the
      bottom of the screen, whatever the carousel size */
   min-height: 46vh;
-  padding: 3vh 2.8vw 10vh;
+  padding: 3vh 2.8vw var(--psh-bottom, 10vh);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   color: #f4f8fc;
   font-family: inherit;
   position: relative;
+}
+
+/* Big Art Mode: Steam draws the art and the carousel. The panel only
+   floats the logo and achievements over the first screen. */
+[data-psh="panel"][data-overlay] {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  min-height: 0;
+  pointer-events: none;
 }
 
 [data-psh="panel"][hidden] {
@@ -986,7 +1049,7 @@ html.psh-on.psh-art-on img[data-psh-native] {
 
 .psh-head[data-pos="bottom-center"] {
   left: 50%;
-  bottom: 10vh;
+  bottom: var(--psh-bottom, 10vh);
   transform: translateX(-50%);
 }
 
@@ -998,7 +1061,7 @@ html.psh-on.psh-art-on img[data-psh-native] {
 
 .psh-head[data-pos="bottom-right"] {
   right: 2.8vw;
-  bottom: 10vh;
+  bottom: var(--psh-bottom, 10vh);
 }
 
 .psh-head[data-pos="center"] .psh-logo,
@@ -1049,7 +1112,7 @@ html.psh-on.psh-art-on img[data-psh-native] {
 .psh-ach[data-pos="bottom-right"] {
   position: absolute;
   right: 2.8vw;
-  bottom: 10vh;
+  bottom: var(--psh-bottom, 10vh);
   max-width: 60vw;
   justify-content: flex-end;
 }
@@ -1066,7 +1129,7 @@ html.psh-on.psh-art-on img[data-psh-native] {
 .psh-ach[data-pos="bottom-center"] {
   position: absolute;
   left: 50%;
-  bottom: 10vh;
+  bottom: var(--psh-bottom, 10vh);
   transform: translateX(-50%);
   max-width: 70vw;
   justify-content: center;
@@ -1194,18 +1257,24 @@ function el(doc, tag, cls, text) {
   return n;
 }
 
-function ensurePanel(doc, anchor) {
+function ensurePanel(doc, anchor, overlay) {
   let panel = doc.querySelector("[data-psh='panel']");
-  if (panel && panel.parentElement !== anchor.parentElement) {
+  const parent = overlay ? doc.body : anchor.parentElement;
+  if (panel && panel.parentElement !== parent) {
     panel.remove();
     panel = null;
   }
   if (!panel) {
     panel = el(doc, "div");
     panel.setAttribute("data-psh", "panel");
-    anchor.after(panel);
+    if (overlay) {
+      panel.setAttribute("data-overlay", "");
+      doc.body.appendChild(panel);
+    } else {
+      anchor.after(panel);
+    }
     currentAppId = null;
-    log("panel inserted after", anchor);
+    log(overlay ? "panel added as an overlay" : "panel inserted after", anchor || "");
   }
   return panel;
 }
@@ -1588,12 +1657,13 @@ function buildMask() {
   return layers.join(", ");
 }
 
-function applyVars(doc) {
+function applyVars(doc, native) {
   const st = doc.documentElement.style;
   const set = function (name, value) {
     if (st.getPropertyValue(name) !== String(value)) st.setProperty(name, String(value));
   };
   set("--psh-scale", settings.scale / 100);
+  set("--psh-bottom", native ? settings.bigArtBottom + "vh" : "10vh");
   set("--psh-panel-scale", settings.panelScale / 100);
   set("--psh-ach-scale", settings.achScale / 100);
   set("--psh-logo-scale", settings.logoScale / 100);
@@ -1669,7 +1739,7 @@ function onOk(ev) {
 
 function teardown(doc) {
   if (!doc) return;
-  doc.documentElement.classList.remove("psh-on", "psh-art-on");
+  doc.documentElement.classList.remove("psh-on", "psh-art-on", "psh-native");
   const panel = doc.querySelector("[data-psh='panel']");
   if (panel) panel.hidden = true;
   const hero = doc.querySelector("[data-psh='hero']");
@@ -1746,8 +1816,10 @@ function tick() {
     }
 
     ensureStyle(doc);
+    const native = bigArtActive();
     doc.documentElement.classList.add("psh-on");
-    applyVars(doc);
+    doc.documentElement.classList.toggle("psh-native", native);
+    applyVars(doc, native);
 
     if (wasAway) {
       /* Back on Home after visiting another page: artwork may have been
@@ -1763,16 +1835,18 @@ function tick() {
       teardown(doc);
       return;
     }
-    const anchor = findAnchor(row, win);
-    const panel = ensurePanel(doc, anchor);
+    /* In Big Art Mode Steam owns the art and the carousel: the plugin
+       adds no banner, hides nothing and leaves the page's layout alone. */
+    const anchor = native ? null : findAnchor(row, win);
+    const panel = ensurePanel(doc, anchor, native);
     if (panel.dataset.fx !== settings.artFx) panel.dataset.fx = settings.artFx;
-    const stage = anchor.parentElement;
+    const stage = anchor ? anchor.parentElement : null;
     let hero = null;
-    if (settings.showArt && stage) {
+    if (!native && settings.showArt && stage) {
       hero = ensureHero(doc, win, stage);
     } else {
       const old = doc.querySelector("[data-psh='hero']");
-      if (old) old.hidden = true;
+      if (old) old.remove();
     }
     doc.documentElement.classList.toggle("psh-art-on", !!hero);
 
@@ -1783,6 +1857,14 @@ function tick() {
       panel.hidden = true;
       if (hero) hero.hidden = true;
       return;
+    }
+    if (native) {
+      /* Hide the overlay once the carousel is scrolled off screen. */
+      const rr = row.getBoundingClientRect();
+      if (rr.bottom < 0 || rr.top > win.innerHeight) {
+        panel.hidden = true;
+        return;
+      }
     }
     panel.hidden = false;
     requestAssets(appId);
@@ -1805,7 +1887,7 @@ function tick() {
       currentAppId = appId;
       renderPanel(doc, win, panel, appId);
     }
-    layout(win, panel, hero, stage);
+    if (!native) layout(win, panel, hero, stage);
   } catch (e) {
     if (settings.debug) console.error("[HeroHome] tick failed", e);
   }
@@ -1820,7 +1902,7 @@ function start() {
 /* Remove everything the plugin added to the page and every tag it
    placed, leaving Steam's Home as it was. */
 function cleanDom(doc) {
-  doc.documentElement.classList.remove("psh-on", "psh-art-on");
+  doc.documentElement.classList.remove("psh-on", "psh-art-on", "psh-native");
   [].forEach.call(doc.querySelectorAll("[data-psh-native]"), function (n) {
     n.removeAttribute("data-psh-native");
   });
@@ -2113,6 +2195,23 @@ function Settings() {
       dropdown("launchBtn", "Quick launch", LAUNCH_MODES, false),
       toggle("stayHome", "Stay on Home when launching", "Steps back to Home if Steam opens the game's page during launch.", false),
       toggle("showHint", "Show the X hint in the footer", "Adds it beside Steam's own control hints.", false)
+    ),
+    h(
+      DFL.PanelSection,
+      { title: "Steam Big Art Mode" },
+      dropdown("bigArt", "Work with Big Art Mode", BIG_ART_MODES, true),
+      row(
+        h(
+          "div",
+          { style: { fontSize: "0.9em", opacity: 0.85 } },
+          s.bigArt === "auto"
+            ? probeBigArt() === null
+              ? "Auto-detect could not find Steam's setting. Choose On or Off."
+              : "Detected: Big Art Mode is " + (probeBigArt() ? "on" : "off") + "."
+            : "With Big Art on, Steam draws the art and carousel; carousel size and banner settings are not used."
+        )
+      ),
+      slider("bigArtBottom", "Space kept for the carousel", 0, 70, 1, "%", "How far up from the bottom the logo and achievements stay in Big Art Mode.")
     ),
     h(
       DFL.PanelSection,

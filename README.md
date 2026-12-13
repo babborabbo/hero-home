@@ -22,6 +22,14 @@ Open Decky → Hero Home in the Quick Access menu and scroll to **Updates**.
 The plugin checks this repository for a newer version; press **Update** and
 confirm Decky's install prompt. No URL needed after the first install.
 
+## Steam Big Art Mode
+
+Steam's own Big Art Mode (Settings > Home) is supported. When it is on, Steam
+draws the full-screen art and the carousel, and the plugin only floats the
+logo and achievements over it and keeps quick launch. Set **Work with Big Art
+Mode** to Auto-detect, On or Off. Carousel size and the banner settings apply
+only when it is off.
+
 ## Options
 
 **Home layout**: master switch, carousel size, logo and info size,
