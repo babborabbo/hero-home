@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.14.1";
+const VERSION = "0.15.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -159,6 +159,9 @@ let resizeTimer = null;
 let needsReset = false;
 let bigArtProbe = { at: 0, value: null };
 let bigArtScanAt = 0;
+let observer = null;
+let unlisten = null;
+let mutTimer = null;
 const status = { carousel: "not looked for yet", mode: "", game: "", info: "", dim: "" };
 let holdTimer = null;
 let kickTimer = null;
@@ -572,6 +575,17 @@ function artCandidates(appId, win, kind) {
 /* Forget everything we know about artwork and look it all up again.
    Runs when you come back to Home and from the settings button, so a
    logo or banner you just changed shows up. */
+/* Quiet version, used on every return to Home: what is on screen stays
+   on screen while the artwork is checked again in the background. */
+function softRefreshArtwork() {
+  artBust = Date.now();
+  [logoCache, heroCache, detailsCache].forEach(function (map) {
+    map.forEach(function (entry) {
+      entry.at = 0;
+    });
+  });
+}
+
 function refreshArtwork() {
   artGen += 1;
   artBust = Date.now();
@@ -1086,6 +1100,14 @@ html.psh-native.psh-ba-out img[data-psh-bigart] {
   display: none;
 }
 
+/* The Big Art overlay fades out and in; it does not blink. */
+[data-psh="panel"][data-overlay][hidden] {
+  display: flex;
+  opacity: 0 !important;
+  visibility: hidden;
+  transition: opacity 220ms ease-out, visibility 0s linear 220ms;
+}
+
 .psh-inner {
   display: flex;
   flex-direction: column;
@@ -1414,7 +1436,7 @@ function renderPanel(doc, win, panel, appId) {
   if (!settings.showLogo) {
     showName();
   } else {
-    const hit = cached(logoCache, appId);
+    const hit = logoCache.get(appId);
     if (hit) {
       if (hit.url) showLogo(hit.url);
       else showName();
@@ -1939,21 +1961,79 @@ function onOk(ev) {
 /* Main loop                                                           */
 /* ------------------------------------------------------------------ */
 
+/* Stand down while Home is not showing. The plugin's own pieces are
+   hidden, but its styling on Steam's elements is left in place: taking
+   it away here made the carousel and art snap back to Steam's defaults
+   in the middle of every page change. Tags are still re-checked, so
+   styling can never stay on an element that has become something else. */
 function teardown(doc) {
   if (!doc) return;
-  doc.documentElement.classList.remove("psh-on", "psh-art-on", "psh-native", "psh-ba-out");
+  const win = doc.defaultView;
   const panel = doc.querySelector("[data-psh='panel']");
   if (panel) panel.hidden = true;
   const hero = doc.querySelector("[data-psh='hero']");
   if (hero) hero.hidden = true;
   removeHint(doc);
-  /* Drop the tags that carry styling, so nothing the plugin does can
-     stick to an element Steam reuses for another page. */
-  doc.documentElement.classList.remove("psh-ba-out");
+  let rows = 0;
   [].forEach.call(doc.querySelectorAll("[data-psh='row']"), function (n) {
-    n.removeAttribute("data-psh");
+    if (win && rowOk(n, win) && gameImgs(n).length >= 2) rows += 1;
+    else n.removeAttribute("data-psh");
   });
-  untagBigArt(doc);
+  [].forEach.call(doc.querySelectorAll("[data-psh-bigart]"), function (n) {
+    if (!win || !n.isConnected || n.offsetWidth < win.innerWidth * 0.5) {
+      n.style.removeProperty("--psh-ba-fit");
+      n.removeAttribute("data-psh-bigart");
+    }
+  });
+  if (!rows) {
+    doc.documentElement.classList.remove("psh-on", "psh-art-on", "psh-native", "psh-ba-out");
+    untagBigArt(doc);
+    [].forEach.call(doc.querySelectorAll("[data-psh-native]"), function (n) {
+      n.removeAttribute("data-psh-native");
+    });
+  }
+}
+
+/* The page changed. React promptly, but not more than about eight
+   times a second: Steam changes the page constantly while you scroll. */
+function onMutation() {
+  if (mutTimer) return;
+  const wait = Math.max(0, 120 - (Date.now() - lastTickAt));
+  mutTimer = window.setTimeout(function () {
+    mutTimer = null;
+    tick();
+  }, wait);
+}
+
+function watch(doc, win) {
+  unwatch();
+  try {
+    observer = new win.MutationObserver(onMutation);
+    observer.observe(doc.body, { childList: true, subtree: true });
+  } catch (e) {
+    observer = null;
+  }
+  try {
+    const hist = mainInstance().m_history;
+    if (hist && typeof hist.listen === "function") unlisten = hist.listen(kick);
+  } catch (e) {
+    unlisten = null;
+  }
+}
+
+function unwatch() {
+  try {
+    if (observer) observer.disconnect();
+  } catch (e) {
+    /* ignore */
+  }
+  observer = null;
+  try {
+    if (typeof unlisten === "function") unlisten();
+  } catch (e) {
+    /* ignore */
+  }
+  unlisten = null;
 }
 
 /* Focus moved: update now, without waiting for the next timer tick. */
@@ -1982,6 +2062,7 @@ function tick() {
       doc.addEventListener("vgp_onok", onOk, true);
       doc.addEventListener("focusin", kick, true);
       boundDoc = doc;
+      watch(doc, win);
     }
     if (boundWin !== win) {
       if (boundWin) {
@@ -2039,8 +2120,7 @@ function tick() {
       /* Back on Home after visiting another page: artwork may have been
          changed there, so look it up again. */
       wasAway = false;
-      refreshArtwork();
-      resetLayout(doc, "returned to Home");
+      softRefreshArtwork();
     }
 
     /* A reset just above clears the carousel's tag: find it again. */
@@ -2111,6 +2191,19 @@ function tick() {
     if (appId !== currentAppId) {
       currentAppId = appId;
       renderPanel(doc, win, panel, appId);
+    } else if (settings.showLogo && !cached(logoCache, appId) && !logoPending.has(appId)) {
+      /* Remembered logo is due a re-check: do it quietly and swap the
+         picture in place if it changed. */
+      const before = logoCache.get(appId);
+      findLogo(appId, win).then(function (url) {
+        if (currentAppId !== appId || !before) return;
+        const img = panel.querySelector(".psh-head:not(.psh-leaving) .psh-logo");
+        if (img && url) {
+          if (img.src !== url) img.src = url;
+        } else if (!!url !== !!before.url) {
+          currentAppId = null; // gained or lost a logo: redraw
+        }
+      });
     }
     if (!native) layout(win, panel, hero, stage);
   } catch (e) {
@@ -2179,6 +2272,9 @@ function stop() {
   kickTimer = null;
   if (resizeTimer) window.clearTimeout(resizeTimer);
   resizeTimer = null;
+  if (mutTimer) window.clearTimeout(mutTimer);
+  mutTimer = null;
+  unwatch();
   heroToken += 1; // cancels any banner change still waiting
   if (boundWin) {
     try {
