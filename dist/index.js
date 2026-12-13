@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.12.2";
+const VERSION = "0.13.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -42,6 +42,8 @@ const DEFAULTS = {
   bigArtZoom: 100, // percent
   bigArtDX: 0, // shift, percent of screen width
   bigArtDY: 0, // shift, percent of screen height
+  bigArtFade: 25, // bottom fade length, percent of the picture's height
+  bigArtFadePos: 0, // how far above the picture's bottom edge the fade ends, percent
   showHint: true, // button hint in Steam's footer
   achPosition: "below", // below | bottom-right | right | bottom-center
   achLayout: "row", // row | column | icons
@@ -90,7 +92,9 @@ const BIG_ART_MODES = [
   ["on", "On: use Steam's Big Art"],
   ["off", "Off: use the plugin's banner"],
 ];
-const BIG_ART_KEYS = ["bigArtX", "bigArtY", "bigArtZoom", "bigArtDX", "bigArtDY"];
+const BIG_ART_KEYS = [
+  "bigArtX", "bigArtY", "bigArtZoom", "bigArtDX", "bigArtDY", "bigArtFade", "bigArtFadePos",
+];
 const LAUNCH_MODES = [
   ["x", "X launches, A opens details"],
   ["a", "A launches, X opens details"],
@@ -151,7 +155,7 @@ let resizeTimer = null;
 let needsReset = false;
 let bigArtProbe = { at: 0, value: null };
 let bigArtScanAt = 0;
-const status = { carousel: "not looked for yet", mode: "", game: "", info: "" };
+const status = { carousel: "not looked for yet", mode: "", game: "", info: "", dim: "" };
 let holdTimer = null;
 let kickTimer = null;
 let hintTriedAt = 0;
@@ -1014,6 +1018,7 @@ html.psh-on.psh-art-on img[data-psh-native] {
   z-index: 9000;
   min-height: 0;
   pointer-events: none;
+  transition: filter 220ms ease-out, opacity 220ms ease-out;
 }
 
 /* Steam's own Big Art image, repositioned by the Big Art settings.
@@ -1026,6 +1031,17 @@ html.psh-native [data-psh-bigart] {
   transform-origin: calc(var(--psh-ba-x, 50) * 1%) calc(var(--psh-ba-y, 50) * 1%) !important;
   scale: calc(var(--psh-ba-zoom, 100) / 100) !important;
   translate: calc(var(--psh-ba-dx, 0) * 1vw) calc(var(--psh-ba-dy, 0) * 1vh) !important;
+}
+
+/* Bottom fade on Steam's Big Art. It belongs to the picture, so it
+   moves and zooms with it. */
+html.psh-native [data-psh-bigart] {
+  -webkit-mask-image: var(--psh-ba-mask, none) !important;
+  mask-image: var(--psh-ba-mask, none) !important;
+  -webkit-mask-size: 100% 100% !important;
+  mask-size: 100% 100% !important;
+  -webkit-mask-repeat: no-repeat !important;
+  mask-repeat: no-repeat !important;
 }
 
 /* Zoomed out: show the picture uncropped and scale from there, so
@@ -1736,6 +1752,74 @@ function buildMask() {
   return layers.join(", ");
 }
 
+/* Fade for Steam's Big Art: solid down to where the fade starts, then
+   eased out, then clear below the point where it ends. */
+function buildBigArtMask() {
+  const end = 100 - Math.max(0, settings.bigArtFadePos);
+  const len = Math.min(Math.max(0, settings.bigArtFade), end);
+  if (len <= 0 && end >= 100) return "none";
+  const start = end - len;
+  const stops = [maskStop(1, 0)];
+  for (let i = 0; i <= EASE_STEPS; i += 1) {
+    stops.push(maskStop(1 - ease(i / EASE_STEPS), start + (len * i) / EASE_STEPS));
+  }
+  stops.push(maskStop(0, 100));
+  return "linear-gradient(to bottom, " + stops.join(", ") + ")";
+}
+
+/* Whether Steam's side menu or Quick Access menu is open, as far as
+   Steam's own state says. Returns null when that state is not found. */
+function sideMenuOpen() {
+  try {
+    const inst = mainInstance();
+    const stores = [inst && inst.MenuStore, inst && inst.m_MenuStore, inst];
+    for (let i = 0; i < stores.length; i += 1) {
+      const st = stores[i];
+      if (!st) continue;
+      const keys = ["m_eOpenSideMenu", "OpenSideMenu", "m_eSideMenuOpen"];
+      for (let k = 0; k < keys.length; k += 1) {
+        const v = st[keys[k]];
+        if (typeof v === "number") return v !== 0;
+        if (typeof v === "boolean") return v;
+      }
+    }
+  } catch (e) {
+    /* unknown */
+  }
+  return null;
+}
+
+/* The overlay lives outside Steam's Home, so Steam's own dim and blur
+   do not reach it. Copy whatever Steam has applied to the Home content
+   around the game row; if nothing is found there but a menu is open,
+   use a matching stand-in. */
+function followDim(win, row, panel) {
+  const filters = [];
+  let opacity = 1;
+  let node = row;
+  let hops = 0;
+  while (node && node !== row.ownerDocument.documentElement && hops < 40) {
+    const cs = win.getComputedStyle(node);
+    if (cs.filter && cs.filter !== "none") filters.push(cs.filter);
+    const o = parseFloat(cs.opacity);
+    if (!isNaN(o)) opacity *= o;
+    node = node.parentElement;
+    hops += 1;
+  }
+  let filter = filters.join(" ");
+  const menu = sideMenuOpen();
+  if (filter || opacity < 0.99) status.dim = "copying Steam's dim";
+  else if (menu) {
+    filter = "blur(8px) brightness(0.45)";
+    status.dim = "menu open: using stand-in dim";
+  } else {
+    status.dim = menu === null ? "none (menu state not found)" : "none";
+  }
+  const op = opacity < 0.99 ? opacity.toFixed(3) : "";
+  if (panel.style.filter !== filter) panel.style.filter = filter;
+  if (panel.style.opacity !== op) panel.style.opacity = op;
+}
+
 function applyVars(doc, native) {
   const st = doc.documentElement.style;
   const set = function (name, value) {
@@ -1748,6 +1832,7 @@ function applyVars(doc, native) {
   set("--psh-ba-zoom", settings.bigArtZoom);
   set("--psh-ba-dx", settings.bigArtDX);
   set("--psh-ba-dy", settings.bigArtDY);
+  set("--psh-ba-mask", buildBigArtMask());
   set("--psh-panel-scale", settings.panelScale / 100);
   set("--psh-ach-scale", settings.achScale / 100);
   set("--psh-logo-scale", settings.logoScale / 100);
@@ -1966,6 +2051,7 @@ function tick() {
     }
     status.info = "shown";
     panel.hidden = false;
+    if (native) followDim(win, row, panel);
     requestAssets(appId);
     if (settings.showLogo) prefetchLogos(row, win);
 
@@ -2317,6 +2403,8 @@ function Settings() {
       slider("bigArtZoom", "Art zoom", 30, 250, 5, "%", "Below 100% shows more of the picture; the area around it shows Steam's background."),
       slider("bigArtDX", "Art shift: horizontal", -50, 50, 1, "%", "Slides the whole picture. Large shifts can expose its edge."),
       slider("bigArtDY", "Art shift: vertical", -50, 50, 1, "%"),
+      slider("bigArtFade", "Bottom fade: length", 0, 100, 1, "%", "How much of the picture's height the fade covers."),
+      slider("bigArtFadePos", "Bottom fade: position", 0, 90, 1, "%", "Raises the point where the picture has fully faded out."),
       DFL.ButtonItem
         ? row(
             h(
@@ -2436,6 +2524,7 @@ function Settings() {
           h("div", null, "Mode: " + (status.mode || "not running")),
           h("div", null, "Game: " + (status.game || "none")),
           h("div", null, "Logo and achievements: " + (status.info || "not running")),
+          h("div", null, "Menu dim: " + (status.dim || "not checked")),
           h("div", null, "Logo file: " + (function () {
             const hit = logoCache.get(currentAppId);
             return hit ? (hit.url ? "found" : "none found") : "not looked up";
