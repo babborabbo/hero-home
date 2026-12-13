@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.13.0";
+const VERSION = "0.14.0";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -42,6 +42,9 @@ const DEFAULTS = {
   bigArtZoom: 100, // percent
   bigArtDX: 0, // shift, percent of screen width
   bigArtDY: 0, // shift, percent of screen height
+  bigRowDX: 0, // Big Art carousel shift, percent of screen width
+  bigRowDY: 0, // Big Art carousel shift, percent of screen height
+  bigRowScale: 100, // Big Art carousel size, percent
   bigArtFade: 25, // bottom fade length, percent of the picture's height
   bigArtFadePos: 0, // how far above the picture's bottom edge the fade ends, percent
   showHint: true, // button hint in Steam's footer
@@ -94,6 +97,7 @@ const BIG_ART_MODES = [
 ];
 const BIG_ART_KEYS = [
   "bigArtX", "bigArtY", "bigArtZoom", "bigArtDX", "bigArtDY", "bigArtFade", "bigArtFadePos",
+  "bigRowDX", "bigRowDY", "bigRowScale",
 ];
 const LAUNCH_MODES = [
   ["x", "X launches, A opens details"],
@@ -1033,6 +1037,15 @@ html.psh-native [data-psh-bigart] {
   translate: calc(var(--psh-ba-dx, 0) * 1vw) calc(var(--psh-ba-dy, 0) * 1vh) !important;
 }
 
+/* Big Art's own carousel, moved and resized by the Big Art settings.
+   These are visual only: the row keeps its place in Steam's layout, so
+   controller navigation is unaffected. */
+html.psh-native [data-psh="row"] {
+  transform-origin: left bottom !important;
+  translate: calc(var(--psh-row-dx, 0) * 1vw) calc(var(--psh-row-dy, 0) * 1vh) !important;
+  scale: calc(var(--psh-row-scale, 100) / 100) !important;
+}
+
 /* Bottom fade on Steam's Big Art. It belongs to the picture, so it
    moves and zooms with it. */
 html.psh-native [data-psh-bigart] {
@@ -1833,6 +1846,9 @@ function applyVars(doc, native) {
   set("--psh-ba-dx", settings.bigArtDX);
   set("--psh-ba-dy", settings.bigArtDY);
   set("--psh-ba-mask", buildBigArtMask());
+  set("--psh-row-dx", settings.bigRowDX);
+  set("--psh-row-dy", settings.bigRowDY);
+  set("--psh-row-scale", settings.bigRowScale);
   set("--psh-panel-scale", settings.panelScale / 100);
   set("--psh-ach-scale", settings.achScale / 100);
   set("--psh-logo-scale", settings.logoScale / 100);
@@ -2398,6 +2414,9 @@ function Settings() {
         )
       ),
       slider("bigArtBottom", "Space kept for the carousel", 0, 70, 1, "%", "How far up from the bottom the logo and achievements stay in Big Art Mode."),
+      slider("bigRowDX", "Carousel shift: horizontal", -50, 50, 1, "%"),
+      slider("bigRowDY", "Carousel shift: vertical", -80, 20, 1, "%", "Negative values move the game row up."),
+      slider("bigRowScale", "Carousel size", 50, 150, 5, "%", "Grows and shrinks from the row's bottom-left corner."),
       slider("bigArtX", "Art focus: horizontal", 0, 100, 1, "%", "Which part of the picture stays in view when it is cropped or zoomed."),
       slider("bigArtY", "Art focus: vertical", 0, 100, 1, "%"),
       slider("bigArtZoom", "Art zoom", 30, 250, 5, "%", "Below 100% shows more of the picture; the area around it shows Steam's background."),
@@ -2419,7 +2438,7 @@ function Settings() {
                   set(patch, false);
                 },
               },
-              "Reset Big Art position"
+              "Reset Big Art art and carousel"
             )
           )
         : null
