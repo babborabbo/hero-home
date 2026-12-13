@@ -19,7 +19,7 @@ const React = window.SP_REACT;
 const DFL = window.DFL || {};
 const h = React.createElement;
 
-const VERSION = "0.12.1";
+const VERSION = "0.12.2";
 const PLUGIN_NAME = "Hero Home";
 const REPO_RAW = "https://raw.githubusercontent.com/babborabbo/hero-home/main/";
 const SETTINGS_KEY = "herohome-settings";
@@ -151,6 +151,7 @@ let resizeTimer = null;
 let needsReset = false;
 let bigArtProbe = { at: 0, value: null };
 let bigArtScanAt = 0;
+const status = { carousel: "not looked for yet", mode: "", game: "", info: "" };
 let holdTimer = null;
 let kickTimer = null;
 let hintTriedAt = 0;
@@ -1007,7 +1008,10 @@ html.psh-on.psh-art-on img[data-psh-native] {
 [data-psh="panel"][data-overlay] {
   position: fixed;
   inset: 0;
-  z-index: 1;
+  /* Above Steam's Home, which stacks its own layers. The plugin hides
+     the overlay whenever focus leaves the carousel, so it never sits
+     on top of a menu. */
+  z-index: 9000;
   min-height: 0;
   pointer-events: none;
 }
@@ -1891,13 +1895,17 @@ function tick() {
 
     let row = findRow(doc);
     if (!row) {
+      status.carousel = "not found";
+      status.info = "hidden: no game row on this page";
       teardown(doc);
       return;
     }
+    status.carousel = "found (" + gameImgs(row).length + " games)";
 
     ensureStyle(doc);
     const native = bigArtActive();
     doc.documentElement.classList.add("psh-on");
+    status.mode = native ? "Big Art" : "plugin banner";
     doc.documentElement.classList.toggle("psh-native", native);
     doc.documentElement.classList.toggle("psh-ba-out", native && settings.bigArtZoom < 100);
     applyVars(doc, native);
@@ -1936,19 +1944,27 @@ function tick() {
     const focused = focusedAppId(row);
     const appId = focused || currentAppId || appIdFromImg(gameImgs(row)[0]);
     ensureFooterHint(doc, win, !!focused && settings.launchBtn !== "off" && settings.showHint);
+    status.game = appId ? String(appId) + (focused ? "" : " (not focused)") : "none";
     if (!appId) {
+      status.info = "hidden: no game identified";
       panel.hidden = true;
       if (hero) hero.hidden = true;
       return;
     }
     if (native) {
-      /* Hide the overlay once the carousel is scrolled off screen. */
+      /* Hide the overlay once the carousel is scrolled off screen, or
+         while focus is somewhere else (a menu, the header, a dialog). */
       const rr = row.getBoundingClientRect();
-      if (rr.bottom < 0 || rr.top > win.innerHeight) {
+      const elsewhere = [].some.call(doc.querySelectorAll(".gpfocus"), function (n) {
+        return !row.contains(n) && !n.closest("[data-psh]");
+      });
+      if (rr.bottom < 0 || rr.top > win.innerHeight || elsewhere) {
+        status.info = elsewhere ? "hidden: focus is outside the game row" : "hidden: game row is off screen";
         panel.hidden = true;
         return;
       }
     }
+    status.info = "shown";
     panel.hidden = false;
     requestAssets(appId);
     if (settings.showLogo) prefetchLogos(row, win);
@@ -2411,6 +2427,21 @@ function Settings() {
             )
           )
         : null,
+      row(
+        h(
+          "div",
+          { style: { fontSize: "0.85em", opacity: 0.85, lineHeight: 1.5 } },
+          h("div", null, "Version: " + VERSION),
+          h("div", null, "Game row: " + status.carousel),
+          h("div", null, "Mode: " + (status.mode || "not running")),
+          h("div", null, "Game: " + (status.game || "none")),
+          h("div", null, "Logo and achievements: " + (status.info || "not running")),
+          h("div", null, "Logo file: " + (function () {
+            const hit = logoCache.get(currentAppId);
+            return hit ? (hit.url ? "found" : "none found") : "not looked up";
+          })())
+        )
+      ),
       toggle("debug", "Log to console", "For troubleshooting through the CEF debugger.", false)
     )
   );
